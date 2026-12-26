@@ -1,4 +1,4 @@
-# pixelpings-lab
+# pixelblood
 
 最精簡的 Pixelpings 沙盒 + 計畫管線 + Blood 發送器：**一個 Blood 檔 + 一個 RWD HTML 檔**。
 沒有 Python、沒有 curl wrapper、沒有分檔模組；本地 server 直接用 Blood 內建 `pkg/http` 的 `http.App`。
@@ -8,7 +8,7 @@ blood/package.blood      package pplab（entry pplab.main, toolchain 0.0.23, ffi
 blood/package.lock       鎖定 image / http / html / schedule / tls / tls.io
 blood/pplab.blood        全部實作：protocol / pacer / media / plan builder / task+maintenance / server / sender / keep / CLI
 blood/pplab_tests.blood  26 個測試
-web/index.html           單檔 RWD 控制面板（CSS + JS 內嵌；暗色 terminal／lime + 像素風格）
+web/index.html           單檔 RWD 控制面板（CSS + JS 內嵌；Blood 血紅暗黑 terminal + 像素風格）
 examples/                sample.png / sample.gif
 Makefile                 test / lint / build / serve / clean
 ```
@@ -44,8 +44,8 @@ nohup ./bin/pplab serve --all --port 8000 > pplab.log 2>&1 &
 # [Unit]
 # Description=Pixelpings Lab
 # [Service]
-# WorkingDirectory=/home/g36maid/Code/40C3/pixelpings-lab
-# ExecStart=/home/g36maid/Code/40C3/pixelpings-lab/bin/pplab serve --all --port 8000
+# WorkingDirectory=/home/g36maid/Code/40C3/pixelblood
+# ExecStart=/home/g36maid/Code/40C3/pixelblood/bin/pplab serve --all --port 8000
 # Restart=always
 # [Install]
 # WantedBy=default.target
@@ -74,7 +74,7 @@ RWD 版面：電腦（左大畫布 + 右側面板）、平板（畫布在上、�
 ## CLI
 
 ```sh
-# 圖片 / GIF / 影片 → PXPL 計畫（alpha=0 略過；半透明與底色 0b1026 混合；GIF/影片疊在底色上）
+# 圖片 / GIF / 影片 → PXPL 計畫（alpha=0 略過；半透明與暗血色底 #120404 混合；GIF/影片疊在底色上）
 ./bin/pplab plan examples/sample.gif --x 1000 --y 600 --width 32 --height 32 -o plans/sample.pxpl
 ./bin/pplab plan clip.mp4 --x 1000 --y 600 --width 320 --height 240 --fps 10 --mono 128 --budget 3800 -o plans/clip.pxpl
 ./bin/pplab info plans/sample.pxpl             # 摘要 + 速率預算（JSON）
@@ -157,7 +157,7 @@ RWD 版面：電腦（左大畫布 + 右側面板）、平板（畫布在上、�
 Little-endian。Header 16 bytes：`magic "PXPL"(4) | version=1(1) | flags(1; bit0=loop) | reserved(2) | frame_count(4) | reserved(4)`。
 每幀：`delay_ms u32 | pixel_count u32 | pixel_count × 8-byte record (x u16, y u16, r u8, g u8, b u8, pad u8)`。
 
-- Frame 0 是完整塗滿（圖片：alpha>0 像素，半透明先和 `0b1026` 混合；GIF/影片：整塊疊背景）。
+- Frame 0 是完整塗滿（圖片：alpha>0 像素，半透明先和 `#120404` 混合；GIF/影片：整塊疊背景）。
 - 之後每幀只放變色像素；`--budget` 依 luminance 變化取最顯著者。
 - `delay_ms` 是這幀停留到下一幀的時間；frame 0 立刻送出；loop 時最後一幀 delay 繞回 frame 0。
 - 靜態圖：1 幀、delay 0、不 loop。GIF：delay 用 GIF 原延遲（≤10ms→100ms、<20ms→20ms），預設 loop。
