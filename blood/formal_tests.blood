@@ -1,0 +1,494 @@
+namespace pplab
+
+/// Independent decode of the decimal-digit hex group used by Pixelpings.
+fn decode_digit_group(hi: u8, lo: u8) -> Option<u16> {
+    let a = hi >> 4
+    let b = hi & 0x0f
+    let c = lo >> 4
+    let d = lo & 0x0f
+    if a > 9 || b > 9 || c > 9 || d > 9 {
+        return .None
+    }
+    .Some(
+        a.to_u16() * 1000
+            + b.to_u16() * 100
+            + c.to_u16() * 10
+            + d.to_u16(),
+    )
+}
+
+@tag("formal")
+test "property: pixel_octets prefix, decimal groups and rejection" {
+    verify.property(seed: 7, trials: 500, name: "octets_roundtrip") { mut t =>
+        let x = t.uint_span(0, 3000).to_u16()
+        let y = t.uint_span(0, 1700).to_u16()
+        let r = t.draw<u8>()
+        let g = t.draw<u8>()
+        let b = t.draw<u8>()
+        let maybe = pixel_octets(x, y, r, g, b, 2560, 1440)
+        if x >= 2560 || y >= 1440 {
+            maybe is .None
+        } else if maybe is .Some(o) {
+            let gx = decode_digit_group(o[8], o[9])
+            let gy = decode_digit_group(o[10], o[11])
+            o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x06 && o[3] == 0x78
+                && o[4] == 0x0e && o[5] == 0xd0 && o[6] == 0x12 && o[7] == 0x25
+                && gx is .Some(dx) && dx == x
+                && gy is .Some(dy) && dy == y
+                && o[12] == r && o[13] == g && o[14] == b && o[15] == 0
+        } else {
+            false
+        }
+    }
+}
+
+@tag("formal")
+test "property: PXPL writer/parser round trip" {
+    verify.property(seed: 17, trials: 150, name: "pxpl_roundtrip") { mut t =>
+        let frame_count = t.uint_span(1, 4)
+        let loop_play = t.bool()
+        let w = PlanWriter.new()
+        let delays = Vec.with_capacity<u32>(frame_count)
+        let counts = Vec.with_capacity<u64>(frame_count)
+        let all_px = Vec.with_capacity<PxPixel>(32)
+        for _f in 0..frame_count {
+            let delay = t.uint_span(0, 100_000).to_u32()
+            let n = t.uint_span(0, 8)
+            let entries = std.bytes.Bytes.with_capacity(n * 8)
+            for _i in 0..n {
+                let px = PxPixel {
+                    x: t.uint_span(0, 2559).to_u16(),
+                    y: t.uint_span(0, 1439).to_u16(),
+                    r: t.draw<u8>(),
+                    g: t.draw<u8>(),
+                    b: t.draw<u8>(),
+                }
+                entries.push_u16_le(px.x)
+                entries.push_u16_le(px.y)
+                entries.push_byte(px.r)
+                entries.push_byte(px.g)
+                entries.push_byte(px.b)
+                entries.push_byte(0)
+                all_px.push(px)
+            }
+            w.add_frame(delay, entries)
+            delays.push(delay)
+            counts.push(n)
+        }
+        let bytes = w.finish(loop_play)
+        let result = try parse(move bytes)
+        let maybe = result.ok()
+        if maybe is .Some(plan) {
+            let ok = plan.loop_play == loop_play
+                && plan.frames.len() == frame_count
+            let cursor: u64 = 0
+            for i in 0..frame_count {
+                let f = plan.frames[i]
+                if f.delay_ms != delays[i] || f.count != counts[i] {
+                    ok = false
+                }
+                for k in 0..f.count {
+                    let got = pixel_of(plan.data.view_of(), f, k)
+                    let want = all_px[cursor]
+                    if got.x != want.x || got.y != want.y || got.r != want.r || got.g != want.g || got.b != want.b {
+                        ok = false
+                    }
+                    cursor += 1
+                }
+            }
+            ok && cursor == all_px.len()
+        } else {
+            false
+        }
+    }
+}
+
+@tag("formal")
+test "property: summarize budget laws" {
+    verify.property(seed: 31, trials: 250, name: "summarize_laws") { mut t =>
+        let n = t.uint_span(1, 6)
+        let frames = Vec.with_capacity<PxFrame>(n)
+        let total: u64 = 0
+        let duration: u64 = 0
+        for _i in 0..n {
+            let count = t.uint_span(0, 100_000)
+            let delay = t.uint_span(0, 2000)
+            frames.push(PxFrame { delay_ms: delay.to_u32(), offset: 0, count: count })
+            total += count
+            duration += delay
+        }
+        let plan = Plan { data: Vec.new<u8>(), frames: frames, loop_play: false }
+        let s = summarize(plan)
+        s.frames == n
+            && s.total_pixels == total
+            && s.duration_ms == duration
+            && s.has_timing == (duration > 0)
+            && s.budget_ok == !(s.peak_over || s.avg_over)
+            && (!s.has_timing || (s.avg_px_per_s == total * 1000 / duration))
+    }
+}
+
+@tag("formal")
+test "property: pacer never overdraws or exceeds burst" {
+    verify.property(seed: 23, trials: 200, name: "pacer_bounds") { mut t =>
+        let rate = t.uint_span(0, 50_000)
+        let burst = t.uint_span(1, 2000)
+        let p = Pacer {
+            rate: rate.to_f64(),
+            burst: burst.to_f64(),
+            tokens: burst.to_f64(),
+            last_ns: 0,
+        }
+        let now: u64 = 0
+        let ok = true
+        for _i in 0..10 {
+            now += t.uint_span(0, 200_000_000)
+            let want = t.uint_span(0, 3000)
+            let got = p.try_take(want, now)
+            if got > want {
+                ok = false
+            }
+            if p.tokens < -0.000001 || p.tokens > burst.to_f64() + 0.000001 {
+                ok = false
+            }
+            if rate == 0 && got != want {
+                ok = false
+            }
+        }
+        ok
+    }
+}
+
+@tag("formal")
+test "property: alpha handling preserves opaque, skips transparent, bounds partial" {
+    verify.property(seed: 41, trials: 150, name: "alpha_laws") { mut t =>
+        let w = t.uint_span(1, 4).to_u32()
+        let h = t.uint_span(1, 3).to_u32()
+        let n = w.to_u64() * h.to_u64()
+        let rgba = Vec.with_capacity<u8>(n * 4)
+        for _i in 0..n {
+            rgba.push(t.draw<u8>())
+            rgba.push(t.draw<u8>())
+            rgba.push(t.draw<u8>())
+            rgba.push(t.draw<u8>())
+        }
+        let img = image.Image { w: w, h: h, pixels: rgba.clone() }
+        let opts = PlanOptions.default()
+        let (rgb, mask) = convert_rgba(img, false, opts)
+        let ok = rgb.len() == n * 3 && mask.len() == n
+        for i in 0..n {
+            let o = i * 4
+            let a = rgba[o + 3]
+            let r = rgba[o]
+            let g = rgba[o + 1]
+            let b = rgba[o + 2]
+            let p = i * 3
+            if a == 0 {
+                if mask[i] != 0 || rgb[p] != 0 || rgb[p + 1] != 0 || rgb[p + 2] != 0 {
+                    ok = false
+                }
+            } else if a == 255 {
+                if mask[i] != 1 || rgb[p] != r || rgb[p + 1] != g || rgb[p + 2] != b {
+                    ok = false
+                }
+            } else {
+                if mask[i] != 1 {
+                    ok = false
+                }
+                let lo_r = if r < BG_R { r } else { BG_R }
+                let hi_r = if r > BG_R { r } else { BG_R }
+                let lo_g = if g < BG_G { g } else { BG_G }
+                let hi_g = if g > BG_G { g } else { BG_G }
+                let lo_b = if b < BG_B { b } else { BG_B }
+                let hi_b = if b > BG_B { b } else { BG_B }
+                if rgb[p] < lo_r || rgb[p] > hi_r
+                    || rgb[p + 1] < lo_g || rgb[p + 1] > hi_g
+                    || rgb[p + 2] < lo_b || rgb[p + 2] > hi_b
+                {
+                    ok = false
+                }
+            }
+        }
+        ok
+    }
+}
+
+@tag("formal")
+test "property: plan builder frame 0 keeps masked pixels in order" {
+    verify.property(seed: 53, trials: 120, name: "builder_frame0") { mut t =>
+        let w = t.uint_span(1, 4).to_u32()
+        let h = t.uint_span(1, 3).to_u32()
+        let ox = t.uint_span(0, 2550).to_u32()
+        let oy = t.uint_span(0, 1430).to_u32()
+        let n = w.to_u64() * h.to_u64()
+        let rgb = Vec.with_capacity<u8>(n * 3)
+        let mask = Vec.with_capacity<u8>(n)
+        let expected = Vec.with_capacity<PxPixel>(n)
+        for i in 0..n {
+            let r = t.draw<u8>()
+            let g = t.draw<u8>()
+            let b = t.draw<u8>()
+            let m = t.bool()
+            rgb.push(r)
+            rgb.push(g)
+            rgb.push(b)
+            if m {
+                mask.push(1)
+                expected.push(PxPixel {
+                    x: (ox + (i % w.to_u64()).to_u32()).to_u16(),
+                    y: (oy + (i / w.to_u64()).to_u32()).to_u16(),
+                    r: r,
+                    g: g,
+                    b: b,
+                })
+            } else {
+                mask.push(0)
+            }
+        }
+        let bld = PlanBuilder.new(ox, oy, false, 0)
+        let added = try bld.add_frame(w, h, rgb, mask, 0)
+        if added.is_err() {
+            return false
+        }
+        let finished = try bld.finish()
+        let maybe_bytes = finished.ok()
+        if maybe_bytes is .Some(bytes) {
+            let parsed = try parse(move bytes)
+            let maybe = parsed.ok()
+            if maybe is .Some(plan) {
+                if plan.frames.len() != 1 || plan.loop_play {
+                    return false
+                }
+                let f = plan.frames[0]
+                if f.count != expected.len() || f.delay_ms != 0 {
+                    return false
+                }
+                let ok = true
+                for i in 0..f.count {
+                    let got = pixel_of(plan.data.view_of(), f, i)
+                    let want = expected[i]
+                    if got.x != want.x || got.y != want.y || got.r != want.r || got.g != want.g || got.b != want.b {
+                        ok = false
+                    }
+                }
+                ok
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+}
+
+// ------------------------------------------------- formal model checking
+
+@derive(Eq, Ord, Hash, Copy)
+enum SchedAct {
+    Enqueue { passes: u8 },
+    Tick,
+    Stop,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+struct SchedState {
+    active: bool,
+    passes_done: u8,
+    passes_target: u8,
+    queue: u16,
+    has_maint: bool,
+    repaired: bool,
+}
+
+fn qlen(q: u16) -> u8 {
+    if q == 0 {
+        0
+    } else if (q >> 8) == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+fn q_front(q: u16) -> u8 {
+    (q & 0xff).to_u8()
+}
+
+fn q_push(q: u16, passes: u8) -> u16 {
+    let n = qlen(q)
+    if n == 0 {
+        passes.to_u16()
+    } else if n == 1 {
+        (q & 0xff) | (passes.to_u16() << 8)
+    } else {
+        q
+    }
+}
+
+fn q_pop(q: u16) -> u16 {
+    if qlen(q) <= 1 {
+        0
+    } else {
+        q >> 8
+    }
+}
+
+fn sched_action_name(a: SchedAct) -> str {
+    match (a) {
+        SchedAct.Enqueue { passes } => "enqueue-$passes",
+        SchedAct.Tick => "tick",
+        SchedAct.Stop => "stop",
+    }
+}
+
+@derive(Copy)
+struct SchedModel {
+    bug: bool,
+}
+
+impl verify.Named<SchedAct> for SchedModel {
+    fn action_name(m: Self, a: SchedAct) -> str {
+        sched_action_name(a)
+    }
+}
+
+impl verify.Model<SchedState, SchedAct> for SchedModel {
+    fn init(m: Self, mut out: Vec<SchedState>) {
+        out.push(SchedState {
+            active: false,
+            passes_done: 0,
+            passes_target: 0,
+            queue: 0,
+            has_maint: true,
+            repaired: false,
+        })
+    }
+
+    fn actions(m: Self, s: SchedState, mut out: Vec<SchedAct>) {
+        if qlen(s.queue) < 2 {
+            out.push(SchedAct.Enqueue { passes: 1 })
+            out.push(SchedAct.Enqueue { passes: 2 })
+        }
+        out.push(SchedAct.Tick)
+        out.push(SchedAct.Stop)
+    }
+
+    fn step(m: Self, s: SchedState, a: SchedAct) -> Option<SchedState> {
+        match (a) {
+            SchedAct.Enqueue { passes } => {
+                if passes < 1 || passes > 2 || qlen(s.queue) >= 2 {
+                    Option.None
+                } else if !s.active && qlen(s.queue) == 0 {
+                    Option.Some { value: SchedState {
+                        active: true,
+                        passes_done: 0,
+                        passes_target: passes,
+                        queue: s.queue,
+                        has_maint: s.has_maint,
+                        repaired: false,
+                    } }
+                } else {
+                    Option.Some { value: SchedState {
+                        active: s.active,
+                        passes_done: s.passes_done,
+                        passes_target: s.passes_target,
+                        queue: q_push(s.queue, passes),
+                        has_maint: s.has_maint,
+                        repaired: false,
+                    } }
+                }
+            },
+            SchedAct.Tick => {
+                let repaired_now = s.has_maint && (m.bug || (!s.active && qlen(s.queue) == 0))
+                if s.active {
+                    let done = s.passes_done + 1
+                    if done >= s.passes_target {
+                        Option.Some { value: SchedState {
+                            active: false,
+                            passes_done: done,
+                            passes_target: s.passes_target,
+                            queue: s.queue,
+                            has_maint: s.has_maint,
+                            repaired: repaired_now,
+                        } }
+                    } else {
+                        Option.Some { value: SchedState {
+                            active: true,
+                            passes_done: done,
+                            passes_target: s.passes_target,
+                            queue: s.queue,
+                            has_maint: s.has_maint,
+                            repaired: repaired_now,
+                        } }
+                    }
+                } else if qlen(s.queue) > 0 {
+                    Option.Some { value: SchedState {
+                        active: true,
+                        passes_done: 0,
+                        passes_target: q_front(s.queue),
+                        queue: q_pop(s.queue),
+                        has_maint: s.has_maint,
+                        repaired: repaired_now,
+                    } }
+                } else {
+                    Option.Some { value: SchedState {
+                        active: false,
+                        passes_done: s.passes_done,
+                        passes_target: s.passes_target,
+                        queue: 0,
+                        has_maint: s.has_maint,
+                        repaired: repaired_now,
+                    } }
+                }
+            },
+            SchedAct.Stop => Option.Some { value: SchedState {
+                active: false,
+                passes_done: 0,
+                passes_target: 0,
+                queue: 0,
+                has_maint: s.has_maint,
+                repaired: false,
+            } },
+        }
+    }
+
+    fn check(m: Self, s: SchedState, mut broken: Vec<verify.FailureId>) {
+        if s.repaired && (s.active || qlen(s.queue) > 0) {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("maintenance-during-task")))
+        }
+        if s.repaired && !s.has_maint {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("repair-without-target")))
+        }
+        if s.active && (s.passes_target < 1 || s.passes_target > 2 || s.passes_done >= s.passes_target) {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("active-pass-state")))
+        }
+        if qlen(s.queue) > 2 {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("queue-overflow")))
+        }
+        if qlen(s.queue) >= 1 && (q_front(s.queue) < 1 || q_front(s.queue) > 2) {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("bad-queued-pass")))
+        }
+        if qlen(s.queue) >= 2 && ((s.queue >> 8).to_u8() < 1 || (s.queue >> 8).to_u8() > 2) {
+            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("bad-queued-pass")))
+        }
+    }
+}
+
+@tag("formal")
+test "model: maintenance never runs while a task is active or queued" {
+    let good = verify.spec<SchedModel, SchedState, SchedAct>(SchedModel { bug: false }).try_explore(.{ name: "scheduler", deadlock: false })
+    if good.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, edges, depth, .. } } {
+        assert states > 10
+        assert edges > states
+        assert depth >= 3
+    } else {
+        assert false
+    }
+    let bad = verify.spec<SchedModel, SchedState, SchedAct>(SchedModel { bug: true }).try_explore(.{ name: "scheduler", deadlock: false })
+    if bad.verdict is verify.Proof.Violated { id, witness, .. } {
+        assert id == verify.FailureId.in_suite("scheduler", "scheduler", verify.FailureKind.Custom("maintenance-during-task"))
+        assert witness is verify.Witness.Trace { .. }
+    } else {
+        assert false
+    }
+}
