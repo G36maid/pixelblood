@@ -23,8 +23,8 @@ pub fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("notes: --rate 0 = unlimited; default send rate 45000 px/s, burst 48000")
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
-    provide { std.os.Libc, std.sys.Clock.Live } {
+pub fn main() -> u8 {
+    provide { std.os.Libc, http.Client.Host } {
         let code = try { run_cli()? } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("pplab: network error (errno $code)")
@@ -50,12 +50,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
                 std.sys.Stdio.eprintln("pplab: media error (code $code)")
                 1
             },
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                std.sys.Stdio.eprintln("pplab: HTTP client error")
+                1
+            },
         }
         code
     }
 }
 
-fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError } {
+fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, http.Client } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
     let args = std.os.args()
     if args.len() < 1 {
         usage()
@@ -374,7 +378,7 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Lib
     code
 }
 
-fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client } fails { std.sys.IoError, http.ClientError } {
     let server = "https://pixelpings.ffmuc.net"
     let out = "canvas.png"
     let i: u64 = 1
@@ -394,19 +398,13 @@ fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } f
         i += 1
     }
     let url = "${server}/api/canvas.png"
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-sS")
-    std.sys.arg(mut cmd, "--max-time")
-    std.sys.arg(mut cmd, "60")
-    std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, out)
-    std.sys.arg(mut cmd, url)
-    let _result = std.sys.Process.run(cmd)?
+    let bytes = http_get_bytes(url, 16 * 1024 * 1024, 60_000)?
+    std.sys.Fs.write(out, bytes)?
     std.sys.Stdio.eprintln("pplab: snapshot saved to $out")
     0
 }
 
-fn cmd_config(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+fn cmd_config(args: Vec<str>) -> u8 needs { std.sys.Stdio, http.Client } fails { std.sys.IoError, http.ClientError } {
     let server = "https://pixelpings.ffmuc.net"
     let i: u64 = 1
     while i < args.len() {
@@ -420,13 +418,8 @@ fn cmd_config(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } fai
         i += 1
     }
     let url = "${server}/api/config"
-    let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-sS")
-    std.sys.arg(mut cmd, "--max-time")
-    std.sys.arg(mut cmd, "30")
-    std.sys.arg(mut cmd, url)
-    let result = std.sys.Process.run(cmd)?
-    let payload = std.bytes.of_str(result.stdout)
-    std.sys.Stdio.write_out(payload.view_of())?
+    let body = http_get_bytes(url, 65536, 30_000)?
+    let text = std.text.from_utf8(body) ?? ""
+    write_line(text)?
     0
 }
