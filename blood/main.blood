@@ -1,0 +1,432 @@
+namespace pplab
+
+@derive(std.Json)
+pub struct PlanOutJson {
+    pub summary: PlanSummary
+    pub output: str
+}
+
+pub fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pplab — Pixelpings lab (Blood)")
+    std.sys.Stdio.eprintln("usage:")
+    std.sys.Stdio.eprintln("  pplab plan <file> --x X --y Y [--width W] [--height H] [-o out.pxpl] [--fps N]")
+    std.sys.Stdio.eprintln("            [--mono [THRESH]] [--palette rrggbb,rrggbb] [--backdrop rrggbb]")
+    std.sys.Stdio.eprintln("            [--loop|--no-loop] [--budget N] [--max-frames N]")
+    std.sys.Stdio.eprintln("            [--start SEC] [--duration SEC] [--rate N] [--burst N] [--margin PCT]")
+    std.sys.Stdio.eprintln("  pplab info <plan.pxpl> [--rate N] [--burst N] [--margin PCT]")
+    std.sys.Stdio.eprintln("  pplab serve [--port 8000] [--udp-port 9999] [--plans plans] [--web web]")
+    std.sys.Stdio.eprintln("              [--width 2560] [--height 1440] [--rate 48000] [--burst 48000] [--background 0b1026]")
+    std.sys.Stdio.eprintln("  pplab send <plan.pxpl> (--icmp6 | --udp host:port) [--rate N] [--burst N] [--loop|--once] [--passes N]")
+    std.sys.Stdio.eprintln("  pplab pixel <x> <y> <rrggbb> (--icmp6 | --udp host:port)")
+    std.sys.Stdio.eprintln("  pplab snapshot [--server URL] [-o canvas.png]")
+    std.sys.Stdio.eprintln("  pplab config [--server URL]")
+    std.sys.Stdio.eprintln("notes: --rate 0 = unlimited; default send rate 45000 px/s, burst 48000")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    provide { std.os.Libc, std.sys.Clock.Live } {
+        let code = try { run_cli()? } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("pplab: network error (errno $code)")
+                1
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("pplab: file or process IO error")
+                1
+            },
+            std.sys.Nonzero { .. } => {
+                std.sys.Stdio.eprintln("pplab: child process failed")
+                1
+            },
+            PlanError { code } => {
+                std.sys.Stdio.eprintln("pplab: malformed plan (code $code)")
+                1
+            },
+            BuildError { code } => {
+                std.sys.Stdio.eprintln("pplab: plan build error (code $code)")
+                1
+            },
+            MediaError { code } => {
+                std.sys.Stdio.eprintln("pplab: media error (code $code)")
+                1
+            },
+        }
+        code
+    }
+}
+
+fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        usage()
+        return 1
+    }
+    if args[0] == "plan" {
+        return cmd_plan(args)?
+    }
+    if args[0] == "info" {
+        return cmd_info(args)?
+    }
+    if args[0] == "serve" {
+        return cmd_serve(args)?
+    }
+    if args[0] == "send" {
+        return cmd_send(args)?
+    }
+    if args[0] == "pixel" {
+        return cmd_pixel(args)?
+    }
+    if args[0] == "snapshot" {
+        return cmd_snapshot(args)?
+    }
+    if args[0] == "config" {
+        return cmd_config(args)?
+    }
+    if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+        usage()
+        return 0
+    }
+    usage()
+    1
+}
+
+fn write_line(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 1)
+    b.push_str(text)
+    b.push_byte(10)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+fn default_out_path(input: str) -> str {
+    let slash: u64 = 0
+    for i in 0..input.len() {
+        if input.byte(i) == 47 {
+            slash = i + 1
+        }
+    }
+    let dot: u64 = 0
+    let saw_dot = false
+    for i in slash..input.len() {
+        if input.byte(i) == 46 {
+            dot = i
+            saw_dot = true
+        }
+    }
+    let end = if saw_dot && dot > slash { dot } else { input.len() }
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_str("plans/")
+    for i in slash..end {
+        b.push_byte(input.byte(i))
+    }
+    b.push_str(".pxpl")
+    b.to_str() ?? "plans/out.pxpl"
+}
+
+fn cmd_plan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, PlanError, MediaError, BuildError } {
+    if args.len() < 2 {
+        usage()
+        return 1
+    }
+    let input = args[1].clone()
+    let opts = PlanOptions.default()
+    let out = ""
+    let out_rate: u64 = 48000
+    let out_burst: u64 = 48000
+    let margin: u64 = 90
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--x" {
+            i += 1
+            if i < args.len() {
+                opts.x = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--y" {
+            i += 1
+            if i < args.len() {
+                opts.y = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--width" {
+            i += 1
+            if i < args.len() {
+                opts.width = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--height" {
+            i += 1
+            if i < args.len() {
+                opts.height = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--fps" {
+            i += 1
+            if i < args.len() {
+                opts.fps = (std.num.parse_u64(args[i]) ?? 10).to_u32()
+            }
+        } else if flag == "--start" {
+            i += 1
+            if i < args.len() {
+                opts.start_s = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--duration" {
+            i += 1
+            if i < args.len() {
+                opts.duration_s = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--max-frames" {
+            i += 1
+            if i < args.len() {
+                opts.max_frames = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--budget" {
+            i += 1
+            if i < args.len() {
+                opts.budget = std.num.parse_u64(args[i]) ?? 0
+            }
+        } else if flag == "--rate" {
+            i += 1
+            if i < args.len() {
+                out_rate = std.num.parse_u64(args[i]) ?? out_rate
+            }
+        } else if flag == "--burst" {
+            i += 1
+            if i < args.len() {
+                out_burst = std.num.parse_u64(args[i]) ?? out_burst
+            }
+        } else if flag == "--margin" {
+            i += 1
+            if i < args.len() {
+                margin = std.num.parse_u64(args[i]) ?? margin
+            }
+        } else if flag == "-o" || flag == "--out" {
+            i += 1
+            if i < args.len() {
+                out = args[i].clone()
+            }
+        } else if flag == "--mono" {
+            opts.mono = true
+            opts.threshold = 128
+            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                let t = std.num.parse_u64(args[i + 1]) ?? 128
+                let tt = if t > 255 { 255 } else { t }
+                opts.threshold = tt.to_u8()
+                i += 1
+            }
+        } else if flag == "--palette" {
+            i += 1
+            if i < args.len() {
+                let parts = args[i].split(",")
+                for part in parts {
+                    let pm = parse_hex6(part)
+                    if pm is .Some(c) {
+                        opts.palette.push(c)
+                    }
+                }
+            }
+        } else if flag == "--backdrop" {
+            i += 1
+            if i < args.len() {
+                let pm = parse_hex6(args[i])
+                if pm is .Some(c) {
+                    opts.backdrop_set = true
+                    opts.backdrop = c
+                } else {
+                    std.sys.Stdio.eprintln("pplab: bad backdrop colour")
+                    return 1
+                }
+            }
+        } else if flag == "--loop" {
+            opts.loop_mode = 1
+        } else if flag == "--no-loop" {
+            opts.loop_mode = 2
+        }
+        i += 1
+    }
+    if out.len() == 0 {
+        out = default_out_path(input)
+    }
+    let bytes = plan_from_file(input, opts)?
+    let copy = bytes.clone()
+    let plan = parse(move copy)?
+    let summary = summarize(plan, out_rate, out_burst, margin)
+    std.sys.Fs.write(out, bytes)?
+    let payload = PlanOutJson { summary: summary, output: out.clone() }
+    write_line(std.json.encode(payload))?
+    0
+}
+
+fn cmd_info(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, PlanError } {
+    if args.len() < 2 {
+        usage()
+        return 1
+    }
+    let rate: u64 = 48000
+    let burst: u64 = 48000
+    let margin: u64 = 90
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--rate" {
+            i += 1
+            if i < args.len() {
+                rate = std.num.parse_u64(args[i]) ?? rate
+            }
+        } else if flag == "--burst" {
+            i += 1
+            if i < args.len() {
+                burst = std.num.parse_u64(args[i]) ?? burst
+            }
+        } else if flag == "--margin" {
+            i += 1
+            if i < args.len() {
+                margin = std.num.parse_u64(args[i]) ?? margin
+            }
+        }
+        i += 1
+    }
+    let data = std.sys.Fs.read(args[1])?
+    let plan = parse(move data)?
+    let summary = summarize(plan, rate, burst, margin)
+    write_line(std.json.encode(summary))?
+    0
+}
+
+fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let port: u64 = 8000
+    let udp_port: u64 = 9999
+    let plans_dir = "plans"
+    let web_dir = "web"
+    let width: u64 = 2560
+    let height: u64 = 1440
+    let rate: u64 = 48000
+    let burst: u64 = 48000
+    let bg_hex = "0b1026"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--port" {
+            i += 1
+            if i < args.len() {
+                port = std.num.parse_u64(args[i]) ?? port
+            }
+        } else if flag == "--udp-port" {
+            i += 1
+            if i < args.len() {
+                udp_port = std.num.parse_u64(args[i]) ?? udp_port
+            }
+        } else if flag == "--plans" {
+            i += 1
+            if i < args.len() {
+                plans_dir = args[i].clone()
+            }
+        } else if flag == "--web" {
+            i += 1
+            if i < args.len() {
+                web_dir = args[i].clone()
+            }
+        } else if flag == "--width" {
+            i += 1
+            if i < args.len() {
+                width = std.num.parse_u64(args[i]) ?? width
+            }
+        } else if flag == "--height" {
+            i += 1
+            if i < args.len() {
+                height = std.num.parse_u64(args[i]) ?? height
+            }
+        } else if flag == "--rate" {
+            i += 1
+            if i < args.len() {
+                rate = std.num.parse_u64(args[i]) ?? rate
+            }
+        } else if flag == "--burst" {
+            i += 1
+            if i < args.len() {
+                burst = std.num.parse_u64(args[i]) ?? burst
+            }
+        } else if flag == "--background" {
+            i += 1
+            if i < args.len() {
+                bg_hex = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let maybe_bg = parse_hex6(bg_hex)
+    if maybe_bg is .None {
+        std.sys.Stdio.eprintln("pplab: bad background colour")
+        return 1
+    }
+    let bg = maybe_bg ?? 0
+    let cfg = ServerConfig {
+        port: port.to_u16(),
+        udp_port: udp_port.to_u16(),
+        plans_dir: plans_dir,
+        web_dir: web_dir,
+        width: width.to_u32(),
+        height: height.to_u32(),
+        rate: rate,
+        burst: burst,
+        bg_hex: bg_hex,
+        bg_r: ((bg >> 16) & 255).to_u8(),
+        bg_g: ((bg >> 8) & 255).to_u8(),
+        bg_b: (bg & 255).to_u8(),
+    }
+    let code = run_server(cfg)?
+    code
+}
+
+fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let server = "https://pixelpings.ffmuc.net"
+    let out = "canvas.png"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--server" {
+            i += 1
+            if i < args.len() {
+                server = args[i].clone()
+            }
+        } else if flag == "-o" || flag == "--out" {
+            i += 1
+            if i < args.len() {
+                out = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let url = "${server}/api/canvas.png"
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "60")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, out)
+    std.sys.arg(mut cmd, url)
+    let _result = std.sys.Process.run(cmd)?
+    std.sys.Stdio.eprintln("pplab: snapshot saved to $out")
+    0
+}
+
+fn cmd_config(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let server = "https://pixelpings.ffmuc.net"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--server" {
+            i += 1
+            if i < args.len() {
+                server = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let url = "${server}/api/config"
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "30")
+    std.sys.arg(mut cmd, url)
+    let result = std.sys.Process.run(cmd)?
+    let payload = std.bytes.of_str(result.stdout)
+    std.sys.Stdio.write_out(payload.view_of())?
+    0
+}
