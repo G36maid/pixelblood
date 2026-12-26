@@ -1,0 +1,277 @@
+namespace pplab
+
+/// Malformed PXPL plan.
+@derive(Copy)
+pub struct PlanError {
+    pub code: u64
+}
+
+/// Invalid plan construction request (frame sizes / placement).
+@derive(Copy)
+pub struct BuildError {
+    pub code: u64
+}
+
+/// Media decode / conversion failure.
+@derive(Copy)
+pub struct MediaError {
+    pub code: u64
+}
+
+@derive(Copy)
+pub struct PxFrame {
+    pub delay_ms: u32
+    pub offset: u64
+    pub count: u64
+}
+
+@derive(Copy)
+pub struct PxPixel {
+    pub x: u16
+    pub y: u16
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub struct Plan {
+    pub data: Vec<u8>
+    pub frames: Vec<PxFrame>
+    pub loop_play: bool
+}
+
+@derive(std.Json)
+pub struct PlanSummary {
+    pub frames: u64
+    pub duration_ms: u64
+    pub total_pixels: u64
+    pub first_frame_pixels: u64
+    pub max_frame_pixels: u64
+    pub avg_px_per_s: u64
+    pub peak_frame_px_per_s: u64
+    pub bytes: u64
+    pub loop_play: bool
+    pub has_timing: bool
+    pub peak_limit: u64
+    pub budget_ok: bool
+    pub peak_over: bool
+    pub avg_over: bool
+    pub first_over_burst: bool
+}
+
+/// Pack a decimal coordinate's digits as the IPv6 hex group (1280 -> 0x1280).
+fn decimal_group(v: u16) -> u16 {
+    ((v / 1000) % 10) << 12
+        | ((v / 100) % 10) << 8
+        | ((v / 10) % 10) << 4
+        | (v % 10)
+}
+
+/// Destination IPv6 bytes for a pixel, matching pixel-core.js.
+pub fn pixel_octets(x: u16, y: u16, r: u8, g: u8, b: u8, width: u16, height: u16) -> Option<[u8; 16]> {
+    if x >= width || y >= height {
+        return .None
+    }
+    let gx = decimal_group(x)
+    let gy = decimal_group(y)
+    let x_hi = (gx >> 8).to_u8()
+    let x_lo = (gx & 0xff).to_u8()
+    let y_hi = (gy >> 8).to_u8()
+    let y_lo = (gy & 0xff).to_u8()
+    .Some([
+        0x20, 0x01, 0x06, 0x78, 0x0e, 0xd0, 0x12, 0x25,
+        x_hi, x_lo, y_hi, y_lo, r, g, b, 0,
+    ])
+}
+
+fn u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8)
+        | (data[pos + 2].to_u32() << 16)
+        | (data[pos + 3].to_u32() << 24)
+}
+
+/// Parse a PXPL v1 plan.  See docs/protocol.md for the byte layout.
+pub fn parse(move data: Vec<u8>) -> Plan fails { PlanError } {
+    if data.len() < 16 {
+        fail PlanError { code: 1 }
+    }
+    if data[0] != 80 || data[1] != 88 || data[2] != 80 || data[3] != 76 {
+        fail PlanError { code: 2 }
+    }
+    if data[4] != 1 {
+        fail PlanError { code: 3 }
+    }
+    let flags = data[5]
+    let count = u32_le(data.view_of(), 8).to_u64()
+    if count > 1_000_000 {
+        fail PlanError { code: 4 }
+    }
+    let frames = Vec.with_capacity<PxFrame>(count)
+    let pos: u64 = 16
+    for _i in 0..count {
+        if pos + 8 > data.len() {
+            fail PlanError { code: 5 }
+        }
+        let delay = u32_le(data.view_of(), pos)
+        let pixels = u32_le(data.view_of(), pos + 4).to_u64()
+        let start = pos + 8
+        let end = start + pixels * 8
+        if end > data.len() {
+            fail PlanError { code: 6 }
+        }
+        frames.push(PxFrame { delay_ms: delay, offset: start, count: pixels })
+        pos = end
+    }
+    if pos != data.len() {
+        fail PlanError { code: 7 }
+    }
+    Plan { data: data, frames: frames, loop_play: (flags & 1) != 0 }
+}
+
+pub fn Plan.frame_count(p: Plan) -> u64 {
+    p.frames.len()
+}
+
+pub fn Plan.frame(p: Plan, index: u64) -> PxFrame {
+    p.frames[index]
+}
+
+pub fn Plan.duration_ms(p: Plan) -> u64 {
+    let total: u64 = 0
+    for i in 0..p.frames.len() {
+        total += p.frames[i].delay_ms.to_u64()
+    }
+    total
+}
+
+pub fn pixel_of(data: [u8], frame: PxFrame, index: u64) -> PxPixel {
+    let o = frame.offset + index * 8
+    PxPixel {
+        x: data[o].to_u16() | (data[o + 1].to_u16() << 8),
+        y: data[o + 2].to_u16() | (data[o + 3].to_u16() << 8),
+        r: data[o + 4],
+        g: data[o + 5],
+        b: data[o + 6],
+    }
+}
+
+pub fn summarize(p: Plan, rate: u64, burst: u64, margin_pct: u64) -> PlanSummary {
+    let frames = p.frames.len()
+    let total: u64 = 0
+    let duration: u64 = 0
+    let max_count: u64 = 0
+    let peak: u64 = 0
+    let first: u64 = if frames > 0 { p.frames[0].count } else { 0 }
+    for i in 0..frames {
+        let f = p.frames[i]
+        total += f.count
+        duration += f.delay_ms.to_u64()
+        if f.count > max_count {
+            max_count = f.count
+        }
+        if f.delay_ms > 0 {
+            let pps = f.count * 1000 / f.delay_ms.to_u64()
+            if pps > peak {
+                peak = pps
+            }
+        }
+    }
+    let avg: u64 = if duration > 0 { total * 1000 / duration } else { 0 }
+    let has_timing = duration > 0
+    let peak_limit = rate * margin_pct / 100
+    let peak_over = has_timing && peak > peak_limit
+    let avg_over = has_timing && avg > peak_limit
+    let first_over_burst = burst > 0 && first > burst
+    let budget_ok = !(peak_over || avg_over)
+    PlanSummary {
+        frames: frames,
+        duration_ms: duration,
+        total_pixels: total,
+        first_frame_pixels: first,
+        max_frame_pixels: max_count,
+        avg_px_per_s: avg,
+        peak_frame_px_per_s: peak,
+        bytes: p.data.len(),
+        loop_play: p.loop_play,
+        has_timing: has_timing,
+        peak_limit: peak_limit,
+        budget_ok: budget_ok,
+        peak_over: peak_over,
+        avg_over: avg_over,
+        first_over_burst: first_over_burst,
+    }
+}
+
+/// Incremental PXPL writer: frame header + 8-byte pixel records.
+pub struct PlanWriter {
+    pub body: std.bytes.Bytes
+    pub frames: u32
+}
+
+pub fn PlanWriter.new() -> PlanWriter {
+    PlanWriter { body: std.bytes.Bytes.with_capacity(4096), frames: 0 }
+}
+
+pub fn PlanWriter.add_frame(mut w: PlanWriter, delay_ms: u32, entries: std.bytes.Bytes) {
+    w.body.push_u32_le(delay_ms)
+    w.body.push_u32_le((entries.len() / 8).to_u32())
+    w.body.push_bytes(entries.view_of())
+    w.frames += 1
+}
+
+pub fn PlanWriter.finish(w: PlanWriter, loop_play: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(w.body.len() + 16)
+    out.push_byte(80)
+    out.push_byte(88)
+    out.push_byte(80)
+    out.push_byte(76)
+    out.push_byte(1)
+    out.push_byte(if loop_play { 1 } else { 0 })
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_u32_le(w.frames)
+    out.push_u32_le(0)
+    out.push_bytes(w.body.view_of())
+    out.into_vec()
+}
+
+fn valid_hex(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+pub fn hex_digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else if c >= 65 && c <= 70 {
+        c - 55
+    } else {
+        0
+    }
+}
+
+pub fn hex_pair(s: str, i: u64) -> u8 {
+    (hex_digit(s.byte(i)) << 4) | hex_digit(s.byte(i + 1))
+}
+
+/// Parse "rrggbb" or "#rrggbb" into a 0xRRGGBB value.
+pub fn parse_hex6(s: str) -> Option<u32> {
+    let start: u64 = 0
+    if s.len() == 7 && s.byte(0) == 35 {
+        start = 1
+    }
+    if s.len() - start != 6 {
+        return .None
+    }
+    let value: u32 = 0
+    for i in 0..6 {
+        let c = s.byte(start + i)
+        if !valid_hex(c) {
+            return .None
+        }
+        value = (value << 4) | hex_digit(c).to_u32()
+    }
+    .Some(value)
+}

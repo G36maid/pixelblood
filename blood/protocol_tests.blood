@@ -1,0 +1,120 @@
+namespace pplab
+
+test "pixel_octets matches the site's magenta example" {
+    let maybe = pixel_octets(1280, 720, 0xdc, 0x00, 0x67, 2560, 1440)
+    let .Some(octets) = maybe else { assert false; return }
+    let ip = std.sys.Ipv6Addr.from_octets(octets)
+    assert std.sys.Ipv6Addr.text(ip) == "2001:678:ed0:1225:1280:720:dc00:6700"
+}
+
+test "pixel_octets matches the site's green example" {
+    let maybe = pixel_octets(1280, 720, 0x75, 0xb5, 0x4b, 2560, 1440)
+    let .Some(octets) = maybe else { assert false; return }
+    let ip = std.sys.Ipv6Addr.from_octets(octets)
+    assert std.sys.Ipv6Addr.text(ip) == "2001:678:ed0:1225:1280:720:75b5:4b00"
+}
+
+test "pixel_octets uses decimal digit groups" {
+    let maybe = pixel_octets(5, 42, 0, 255, 0, 2560, 1440)
+    let .Some(octets) = maybe else { assert false; return }
+    let ip = std.sys.Ipv6Addr.from_octets(octets)
+    assert std.sys.Ipv6Addr.text(ip) == "2001:678:ed0:1225:5:42:ff:0"
+}
+
+test "pixel_octets rejects out of range" {
+    assert pixel_octets(2560, 0, 1, 2, 3, 2560, 1440) is .None
+    assert pixel_octets(0, 1440, 1, 2, 3, 2560, 1440) is .None
+}
+
+test "parse a minimal PXPL plan" {
+    let bytes: [u8; 32] = [
+        80, 88, 80, 76, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        200, 0, 0, 0, 1, 0, 0, 0,
+        10, 0, 20, 0, 1, 2, 3, 0,
+    ]
+    let data = Vec.with_capacity<u8>(32)
+    for b in bytes {
+        data.push(b)
+    }
+    let plan = parse(move data)?
+    assert plan.loop_play
+    assert plan.frame_count() == 1
+    let frame = plan.frame(0)
+    assert frame.delay_ms == 200
+    assert frame.count == 1
+    let px = pixel_of(plan.data.view_of(), frame, 0)
+    assert px.x == 10
+    assert px.y == 20
+    assert px.r == 1
+    assert px.g == 2
+    assert px.b == 3
+}
+
+test "parse rejects bad magic" {
+    let bad = Vec.with_capacity<u8>(16)
+    for _i in 0..16 {
+        bad.push(0)
+    }
+    let result = try parse(move bad)
+    assert result.is_err()
+}
+
+test "PlanWriter round trip" {
+    let w = PlanWriter.new()
+    let entries = std.bytes.Bytes.with_capacity(16)
+    entries.push_u16_le(3)
+    entries.push_u16_le(4)
+    entries.push_byte(9)
+    entries.push_byte(8)
+    entries.push_byte(7)
+    entries.push_byte(0)
+    w.add_frame(100, entries)
+    let bytes = w.finish(true)
+    let plan = parse(move bytes)?
+    assert plan.loop_play
+    assert plan.frame_count() == 1
+    let f = plan.frame(0)
+    assert f.delay_ms == 100
+    assert f.count == 1
+    let px = pixel_of(plan.data.view_of(), f, 0)
+    assert px.x == 3 && px.y == 4 && px.r == 9 && px.g == 8 && px.b == 7
+}
+
+test "summarize checks budget" {
+    let frames = Vec.with_capacity<PxFrame>(2)
+    frames.push(PxFrame { delay_ms: 0, offset: 0, count: 1 })
+    frames.push(PxFrame { delay_ms: 100, offset: 0, count: 50 })
+    let plan = Plan { data: Vec.new<u8>(), frames: frames, loop_play: true }
+    let s = summarize(plan, 100, 100, 90)
+    assert s.frames == 2
+    assert s.duration_ms == 100
+    assert s.peak_frame_px_per_s == 500
+    assert s.peak_over
+    assert !s.budget_ok
+}
+
+test "hex helpers" {
+    let a = parse_hex6("dc0067")
+    assert a is .Some(14418023)
+    let b = parse_hex6("#0b1026")
+    assert b is .Some(725030)
+    assert parse_hex6("zzzzzz") is .None
+    assert hex_pair("ff", 0) == 255
+}
+
+test "IPv6 hint: PlanWriter header is 16 bytes and records are 8" {
+    let w = PlanWriter.new()
+    let entries = std.bytes.Bytes.with_capacity(8)
+    entries.push_u16_le(1)
+    entries.push_u16_le(2)
+    entries.push_byte(3)
+    entries.push_byte(4)
+    entries.push_byte(5)
+    entries.push_byte(0)
+    w.add_frame(0, entries)
+    let bytes = w.finish(false)
+    assert bytes.len() == 16 + 8 + 8
+    let plan = parse(move bytes)?
+    assert plan.frame_count() == 1
+    assert plan.frame(0).count == 1
+}
