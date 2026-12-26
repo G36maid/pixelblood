@@ -1,0 +1,149 @@
+namespace pplab
+
+/// Incremental plan builder: frame 0 paints every masked pixel, later frames only diffs.
+pub struct PlanBuilder {
+    pub x: u32
+    pub y: u32
+    pub canvas_w: u32
+    pub canvas_h: u32
+    pub loop_play: bool
+    pub budget: u64
+    pub writer: PlanWriter
+    pub has_frame: bool
+    pub w: u32
+    pub h: u32
+    pub prev_rgb: Vec<u8>
+    pub prev_mask: Vec<u8>
+    pub frames_added: u64
+}
+
+pub fn PlanBuilder.new(x: u32, y: u32, canvas_w: u32, canvas_h: u32, loop_play: bool, budget: u64) -> PlanBuilder {
+    PlanBuilder {
+        x: x,
+        y: y,
+        canvas_w: canvas_w,
+        canvas_h: canvas_h,
+        loop_play: loop_play,
+        budget: budget,
+        writer: PlanWriter.new(),
+        has_frame: false,
+        w: 0,
+        h: 0,
+        prev_rgb: Vec.new<u8>(),
+        prev_mask: Vec.new<u8>(),
+        frames_added: 0,
+    }
+}
+
+fn luma8(r: u8, g: u8, b: u8) -> u32 {
+    (r.to_u32() * 299 + g.to_u32() * 587 + b.to_u32() * 114) / 1000
+}
+
+fn push_entry(mut entries: std.bytes.Bytes, x: u16, y: u16, r: u8, g: u8, b: u8) {
+    entries.push_u16_le(x)
+    entries.push_u16_le(y)
+    entries.push_byte(r)
+    entries.push_byte(g)
+    entries.push_byte(b)
+    entries.push_byte(0)
+}
+
+pub fn PlanBuilder.add_frame(
+    mut b: PlanBuilder,
+    w: u32,
+    h: u32,
+    move rgb: Vec<u8>,
+    move mask: Vec<u8>,
+    delay_ms: u32,
+) -> () fails { BuildError } {
+    let n = w.to_u64() * h.to_u64()
+    if rgb.len() != n * 3 || mask.len() != n {
+        fail BuildError { code: 1 }
+    }
+    if b.x + w > b.canvas_w || b.y + h > b.canvas_h {
+        fail BuildError { code: 2 }
+    }
+    let entries = std.bytes.Bytes.with_capacity(2048)
+    let wu = w.to_u64()
+    if !b.has_frame {
+        b.has_frame = true
+        b.w = w
+        b.h = h
+        for i in 0..n {
+            if mask[i] != 0 {
+                let o = i * 3
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+            }
+        }
+    } else {
+        if w != b.w || h != b.h {
+            fail BuildError { code: 1 }
+        }
+        if b.budget == 0 {
+            for i in 0..n {
+                if mask[i] != 0 {
+                    let o = i * 3
+                    let changed = if b.prev_mask[i] != 0 {
+                        rgb[o] != b.prev_rgb[o]
+                            || rgb[o + 1] != b.prev_rgb[o + 1]
+                            || rgb[o + 2] != b.prev_rgb[o + 2]
+                    } else {
+                        true
+                    }
+                    if changed {
+                        let x = b.x + (i % wu).to_u32()
+                        let y = b.y + (i / wu).to_u32()
+                        push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+                    }
+                }
+            }
+        } else {
+            let keys = Vec.with_capacity<u64>(1024)
+            for i in 0..n {
+                if mask[i] != 0 {
+                    let o = i * 3
+                    let prev_seen = b.prev_mask[i] != 0
+                    let changed = if prev_seen {
+                        rgb[o] != b.prev_rgb[o]
+                            || rgb[o + 1] != b.prev_rgb[o + 1]
+                            || rgb[o + 2] != b.prev_rgb[o + 2]
+                    } else {
+                        true
+                    }
+                    if changed {
+                        let score: u32 = if prev_seen {
+                            let a = luma8(rgb[o], rgb[o + 1], rgb[o + 2])
+                            let c = luma8(b.prev_rgb[o], b.prev_rgb[o + 1], b.prev_rgb[o + 2])
+                            if a >= c { a - c } else { c - a }
+                        } else {
+                            255
+                        }
+                        keys.push((score.to_u64() << 32) | i)
+                    }
+                }
+            }
+            keys.sort()
+            let start: u64 = if keys.len() > b.budget { keys.len() - b.budget } else { 0 }
+            for k in start..keys.len() {
+                let i = keys[k] & 0xffff_ffff
+                let o = i * 3
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+            }
+        }
+    }
+    b.writer.add_frame(delay_ms, entries)
+    b.prev_rgb = rgb
+    b.prev_mask = mask
+    b.frames_added += 1
+}
+
+pub fn PlanBuilder.finish(b: PlanBuilder) -> Vec<u8> fails { BuildError } {
+    if !b.has_frame {
+        fail BuildError { code: 3 }
+    }
+    b.writer.finish(b.loop_play)
+}
