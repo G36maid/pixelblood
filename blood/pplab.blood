@@ -530,13 +530,24 @@ fn convert_rgba(src: view image.Image, composite: bool, opts: PlanOptions) -> (V
             rgb.push(sg)
             rgb.push(sb)
             mask.push(1)
-        } else {
-            if a8 > 0 {
-                mask.push(1)
-            } else {
-                mask.push(0)
-            }
+        } else if a8 == 0 {
+            mask.push(0)
+            rgb.push(0)
+            rgb.push(0)
+            rgb.push(0)
+        } else if a8 == 255 {
+            mask.push(1)
             let (sr, sg, sb) = style_pixel(r8, g8, b8, opts)
+            rgb.push(sr)
+            rgb.push(sg)
+            rgb.push(sb)
+        } else {
+            mask.push(1)
+            let a = a8.to_u32()
+            let rr = (r8.to_u32() * a + BG_R.to_u32() * (255 - a) + 127) / 255
+            let gg = (g8.to_u32() * a + BG_G.to_u32() * (255 - a) + 127) / 255
+            let bb = (b8.to_u32() * a + BG_B.to_u32() * (255 - a) + 127) / 255
+            let (sr, sg, sb) = style_pixel(rr.to_u8(), gg.to_u8(), bb.to_u8(), opts)
             rgb.push(sr)
             rgb.push(sg)
             rgb.push(sb)
