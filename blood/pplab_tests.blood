@@ -301,12 +301,89 @@ test "player applies frames and finishes" {
     let plan = parse(move b.finish()?)?
     let p = Player.new()
     let now = 1_000_000_000
-    p.start(move plan, false, 0, 48000, now)
+    p.enqueue("t.pxpl", move plan, 0, 1, now)
     tick_player(mut p, mut st, now)
     assert !p.active
     assert st.total_pixels == 4
     let snap = snapshot_rgb(mut st)
     assert snap[8 + (3 * WIDTH.to_u64() + 2) * 3] == 1
+}
+
+test "player task queue runs FIFO" {
+    let st = CanvasState.new()
+    let b1 = PlanBuilder.new(2, 2, false, 0)
+    b1.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
+    let plan1 = parse(move b1.finish()?)?
+    let b2 = PlanBuilder.new(4, 4, false, 0)
+    b2.add_frame(2, 2, solid_rgb(2, 2, 4, 5, 6), all_ones(4), 0)?
+    let plan2 = parse(move b2.finish()?)?
+    let p = Player.new()
+    let now = 1_000_000_000
+    p.enqueue("one.pxpl", move plan1, 0, 1, now)
+    p.enqueue("two.pxpl", move plan2, 0, 1, now)
+    assert p.active && p.task_name == "one.pxpl" && p.queue.len() == 1
+    tick_player(mut p, mut st, now)
+    assert !p.active && st.total_pixels == 4
+    tick_player(mut p, mut st, now)
+    assert p.task_name == "two.pxpl" && !p.active && p.queue.len() == 0
+    assert st.total_pixels == 8
+}
+
+test "player passes target repeats a static frame" {
+    let st = CanvasState.new()
+    let b = PlanBuilder.new(0, 0, false, 0)
+    b.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
+    let plan = parse(move b.finish()?)?
+    let p = Player.new()
+    let now = 1_000_000_000
+    p.enqueue("twice.pxpl", move plan, 0, 2, now)
+    tick_player(mut p, mut st, now)
+    assert p.active && st.total_pixels == 4
+    tick_player(mut p, mut st, now)
+    assert !p.active && st.total_pixels == 8
+}
+
+test "maintenance repairs overwritten pixels and status reports it" {
+    let cv = CanvasState.new()
+    ensure_canvas(mut cv)
+    apply_pixel(mut cv, 5, 5, 100, 0, 0)
+    let target = Vec.with_capacity<PxPixel>(1)
+    target.push(PxPixel { x: 5, y: 5, r: 0, g: 255, b: 0 })
+    cv.maint_name = "m.pxpl"
+    cv.maint_pixels = target
+    cv.maint_cursor = 0
+    repair_maintenance(mut cv)
+    let o = (5 * WIDTH.to_u64() + 5) * 3
+    assert cv.pixels[o] == 0 && cv.pixels[o + 1] == 255 && cv.pixels[o + 2] == 0
+    let p = Player.new()
+    let text = status_json_from(p, mut cv)
+    assert text.contains("\"mode\":\"maintenance\"")
+    assert text.contains("\"target_matched\":1")
+    assert text.contains("\"target_total\":1")
+}
+
+test "preview png encodes a plan" {
+    let b = PlanBuilder.new(10, 10, false, 0)
+    b.add_frame(2, 2, solid_rgb(2, 2, 255, 0, 0), all_ones(4), 0)?
+    let plan = parse(move b.finish()?)?
+    let maybe = preview_png(plan)
+    let .Some(png) = maybe else { assert false; return }
+    assert png.len() > 8
+    assert png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71
+}
+
+test "upload conversion builds a plan from png bytes" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("../examples/sample.png")?
+        let opts = PlanOptions.default()
+        opts.width = 32
+        opts.height = 32
+        let maybe = build_upload_plan("sample.png", data, opts)
+        let .Some(bytes) = maybe else { assert false; return }
+        let plan = parse(move bytes)?
+        assert plan.frame_count() == 1
+        assert plan.frame(0).count == 616
+    }
 }
 
 // --------------------------------------------------------------- remote
