@@ -745,14 +745,14 @@ pub struct ConfigJson {
 
 @derive(std.Json)
 pub struct PlanJson {
-    pub name: str,
-    pub frames: u64,
-    pub duration_ms: u64,
-    pub total_pixels: u64,
-    pub avg_px_per_s: u64,
-    pub peak_frame_px_per_s: u64,
-    pub loop_play: bool,
-    pub budget_ok: bool,
+    pub name: str
+    pub frames: u64
+    pub duration_ms: u64
+    pub total_pixels: u64
+    pub avg_px_per_s: u64
+    pub peak_frame_px_per_s: u64
+    pub loop_play: bool
+    pub budget_ok: bool
 }
 
 @derive(std.Json)
@@ -768,9 +768,26 @@ pub struct CanvasState {
     pub hist_seq: Vec<u64>,
     pub hist_data: Vec<Vec<u8>>,
     pub total_pixels: u64,
+    pub last_flush_ns: u64,
 }
 
 pub fn CanvasState.new() -> CanvasState {
+    CanvasState {
+        pixels: Vec.new<u8>(),
+        pending: Vec.new<u8>(),
+        seq: 1,
+        epoch_seq: 1,
+        hist_seq: Vec.new<u64>(),
+        hist_data: Vec.new<Vec<u8>>(),
+        total_pixels: 0,
+        last_flush_ns: 0,
+    }
+}
+
+fn ensure_canvas(mut state: CanvasState) {
+    if state.pixels.len() > 0 {
+        return
+    }
     let count = WIDTH.to_u64() * HEIGHT.to_u64()
     let pixels = Vec.with_capacity<u8>(count * 3)
     for _i in 0..count {
@@ -778,21 +795,13 @@ pub fn CanvasState.new() -> CanvasState {
         pixels.push(BG_G)
         pixels.push(BG_B)
     }
-    let hist_seq = Vec.with_capacity<u64>(256)
-    let hist_data = Vec.with_capacity<Vec<u8>>(256)
+    state.pixels = pixels
     for _i in 0..256 {
-        hist_seq.push(0)
-        hist_data.push(Vec.new<u8>())
+        state.hist_seq.push(0)
+        state.hist_data.push(Vec.new<u8>())
     }
-    CanvasState {
-        pixels: pixels,
-        pending: Vec.new<u8>(),
-        seq: 1,
-        epoch_seq: 1,
-        hist_seq: hist_seq,
-        hist_data: hist_data,
-        total_pixels: 0,
-    }
+    state.seq = 1
+    state.epoch_seq = 1
 }
 
 fn push_u64_le(mut b: std.bytes.Bytes, v: u64) {
@@ -805,6 +814,7 @@ fn apply_pixel(mut state: CanvasState, x: u32, y: u32, r: u8, g: u8, b: u8) {
     if x >= WIDTH || y >= HEIGHT {
         return
     }
+    ensure_canvas(mut state)
     let idx = y.to_u64() * WIDTH.to_u64() + x.to_u64()
     let o = idx * 3
     state.pixels[o] = r
@@ -849,6 +859,7 @@ fn flush(mut state: CanvasState) {
 }
 
 fn reset_state(mut state: CanvasState) {
+    ensure_canvas(mut state)
     let count = WIDTH.to_u64() * HEIGHT.to_u64()
     for i in 0..count {
         let o = i * 3
@@ -865,14 +876,16 @@ fn reset_state(mut state: CanvasState) {
     }
 }
 
-fn snapshot_rgb(state: CanvasState) -> Vec<u8> {
+fn snapshot_rgb(mut state: CanvasState) -> Vec<u8> {
+    ensure_canvas(mut state)
     let out = std.bytes.Bytes.with_capacity(state.pixels.len() + 8)
     push_u64_le(mut out, state.seq)
     out.push_bytes(state.pixels.view_of())
     out.into_vec()
 }
 
-fn diffs_frame(state: CanvasState, since: u64) -> Vec<u8> {
+fn diffs_frame(mut state: CanvasState, since: u64) -> Vec<u8> {
+    ensure_canvas(mut state)
     let oldest: u64 = if state.seq >= 256 { state.seq - 255 } else { 1 }
     let need_reset = since > state.seq || since < state.epoch_seq || (since < state.seq && since + 1 < oldest)
     let out = std.bytes.Bytes.with_capacity(256)
@@ -1008,152 +1021,6 @@ fn plans_json(plans_dir: str) -> str needs { std.sys.Fs } {
     std.json.encode(PlansJson { plans: items })
 }
 
-fn owned_str(data: [u8], start: u64, end: u64) -> str {
-    let v = Vec.with_capacity<u8>(end - start)
-    for i in start..end {
-        v.push(data[i])
-    }
-    std.text.from_utf8(v) ?? ""
-}
-
-fn find_header_end(data: [u8]) -> Option<u64> {
-    if data.len() < 4 {
-        return .None
-    }
-    for i in 0..(data.len() - 3) {
-        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
-            return .Some(i + 4)
-        }
-    }
-    .None
-}
-
-fn find_crlf(data: [u8], from: u64) -> Option<u64> {
-    if data.len() < 2 || from + 1 >= data.len() {
-        return .None
-    }
-    for i in from..(data.len() - 1) {
-        if data[i] == 13 && data[i + 1] == 10 {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-pub struct Request {
-    pub is_get: bool,
-    pub is_post: bool,
-    pub path: str,
-    pub query: str,
-    pub body: Vec<u8>,
-}
-
-fn read_request(fd: std.os.Fd) -> Option<Request> needs { std.os.Libc } fails { std.os.Errno } {
-    let buf = std.bytes.Bytes.with_capacity(2048)
-    let chunk: [u8; 4096] = [0; 4096]
-    let head_end: u64 = 0
-    let have = false
-    while !have {
-        let n = std.os.recv(fd, mut chunk)?
-        if n == 0 {
-            return .None
-        }
-        for i in 0..n {
-            buf.push_byte(chunk[i])
-        }
-        let maybe = find_header_end(buf.view_of())
-        if maybe is .Some(v) {
-            head_end = v
-            have = true
-        }
-        if !have && buf.len() > 65536 {
-            return .None
-        }
-    }
-    let data = buf.view_of()
-    let maybe_line = find_crlf(data, 0)
-    if maybe_line is .None {
-        return .None
-    }
-    let line_end = maybe_line ?? 0
-    if line_end < 4 {
-        return .None
-    }
-    let is_get = data[0] == 71 && data[1] == 69 && data[2] == 84 && data[3] == 32
-    let is_post = data[0] == 80 && data[1] == 79 && data[2] == 83 && data[3] == 84
-    if !is_get && !is_post {
-        return .None
-    }
-    let s1: u64 = 0
-    let s2: u64 = 0
-    for i in 0..line_end {
-        if data[i] == 32 {
-            if s1 == 0 {
-                s1 = i
-            } else if s2 == 0 {
-                s2 = i
-            }
-        }
-    }
-    if s1 == 0 || s2 <= s1 {
-        return .None
-    }
-    let target_start = s1 + 1
-    let target_end = s2
-    let qpos: u64 = 0
-    let has_q = false
-    for i in target_start..target_end {
-        if data[i] == 63 && !has_q {
-            qpos = i
-            has_q = true
-        }
-    }
-    let path = if has_q {
-        owned_str(data, target_start, qpos)
-    } else {
-        owned_str(data, target_start, target_end)
-    }
-    let query = if has_q {
-        owned_str(data, qpos + 1, target_end)
-    } else {
-        ""
-    }
-    let head_vec = Vec.with_capacity<u8>(head_end)
-    for i in 0..head_end {
-        head_vec.push(data[i])
-    }
-    let head_str = std.text.from_utf8(head_vec) ?? ""
-    let cl: u64 = 0
-    let head_lines = head_str.lines()
-    for line in head_lines {
-        if line.starts_with("Content-Length:") {
-            let tail = line[15..].trim()
-            cl = std.num.parse_u64(tail) ?? 0
-            if cl > 67_108_864 {
-                return .None
-            }
-        }
-    }
-    let body = Vec.with_capacity<u8>(cl)
-    let have_body = buf.len() - head_end
-    let take = if have_body < cl { have_body } else { cl }
-    for i in 0..take {
-        body.push(data[head_end + i])
-    }
-    while body.len() < cl {
-        let n = std.os.recv(fd, mut chunk)?
-        if n == 0 {
-            break
-        }
-        for i in 0..n {
-            if body.len() < cl {
-                body.push(chunk[i])
-            }
-        }
-    }
-    .Some(Request { is_get: is_get, is_post: is_post, path: path, query: query, body: body })
-}
-
 fn query_get(query: str, key: str) -> Option<str> {
     let n = query.len()
     if n == 0 {
@@ -1197,243 +1064,162 @@ fn query_u64(query: str, key: str, fallback: u64) -> u64 {
     }
 }
 
-fn status_text(code: u16) -> str {
-    if code == 200 {
-        "OK"
-    } else if code == 400 {
-        "Bad Request"
-    } else if code == 404 {
-        "Not Found"
-    } else {
-        "OK"
+fn bytes_vec(data: [u8]) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(data.len())
+    for i in 0..data.len() {
+        v.push(data[i])
     }
+    v
 }
 
-fn send_body(fd: std.os.Fd, status: u16, ctype: str, body: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    let head = std.bytes.Bytes.with_capacity(160)
-    head.push_str("HTTP/1.1 ")
-    head.push_u64(status.to_u64())
-    head.push_str(" ")
-    head.push_str(status_text(status))
-    head.push_str("\r\nContent-Type: ")
-    head.push_str(ctype)
-    head.push_str("\r\nContent-Length: ")
-    head.push_u64(body.len())
-    head.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
-    std.os.send_all(fd, head.view_of())?
-    if body.len() > 0 {
-        std.os.send_all(fd, body)?
+fn drain_udp_raw(raw_fd: i32, mut state: CanvasState) needs { std.os.Libc } {
+    let buf: [u8; 65535] = [0; 65535]
+    let fd = std.os.from_raw(raw_fd)
+    loop {
+        let result = try std.os.recv_from_slice(fd, mut buf)
+        let maybe = result.ok()
+        if maybe is .Some(info) {
+            let _applied = apply_records7(mut state, buf[0..info.len])
+        } else {
+            break
+        }
     }
+    let _raw = std.os.into_raw(move fd)
 }
 
-fn send_json(fd: std.os.Fd, status: u16, text: str) needs { std.os.Libc } fails { std.os.Errno } {
-    let payload = std.bytes.of_str(text)
-    send_body(fd, status, "application/json; charset=utf-8", payload.view_of())?
-}
-
-fn send_text(fd: std.os.Fd, status: u16, text: str) needs { std.os.Libc } fails { std.os.Errno } {
-    let payload = std.bytes.of_str(text)
-    send_body(fd, status, "text/plain; charset=utf-8", payload.view_of())?
-}
-
-fn serve_index(fd: std.os.Fd, web_dir: str) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
-    let path = "${web_dir}/index.html"
-    let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
-    if data.len() == 0 {
-        send_text(fd, 404, "not found")?
-        return
+layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.sync.Shared<std.sync.Mutex<Player>>): http.App needs { std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/api/config", 1)?
+        b.add(.Get, "/api/canvas.rgb", 2)?
+        b.add(.Get, "/api/diffs", 3)?
+        b.add(.Get, "/api/plans", 4)?
+        b.add(.Post, "/api/plan", 5)?
+        b.add(.Post, "/api/play", 6)?
+        b.add(.Post, "/api/stop", 7)?
+        b.add(.Post, "/api/reset", 8)?
+        b.add(.Post, "/api/ingest", 9)?
     }
-    send_body(fd, 200, "text/html; charset=utf-8", data.view_of())?
-}
 
-fn handle_conn(
-    fd: std.os.Fd,
-    cfg: ServerConfig,
-    mut state: CanvasState,
-    mut player: Player,
-    now_ns: u64,
-) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
-    let maybe_req = read_request(fd)?
-    let .Some(req) = maybe_req else { return }
-    if req.is_post {
-        if req.path == "/api/plan" {
-            let maybe_name = query_get(req.query, "name")
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) {
+            return answer
+        }
+        let rid = req.route_id
+        if rid == 0 {
+            let data = std.sys.Fs.read("web/index.html") ?? Vec.new<u8>()
+            if data.len() == 0 {
+                return http.Response.text(404, "not found\n")
+            }
+            return http.Response.bytes(200, data).with_content_type("text/html; charset=utf-8")
+        }
+        if rid == 1 {
+            return http.Response.json(200, ConfigJson { width: WIDTH, height: HEIGHT, rate: RATE })
+        }
+        if rid == 4 {
+            return http.Response.text(200, plans_json("plans")).with_content_type("application/json; charset=utf-8")
+        }
+        let query = std.text.from_utf8_slice(req.query()) ?? ""
+        if rid == 2 {
+            return std.sync.Shared.with_mutex(canvas, { mut cv => {
+                let snap = snapshot_rgb(mut cv)
+                http.Response.bytes(200, snap).with_content_type("application/octet-stream")
+            } })
+        }
+        if rid == 3 {
+            let since = query_u64(query, "since", 0)
+            return std.sync.Shared.with_mutex(canvas, { mut cv => {
+                let body = diffs_frame(mut cv, since)
+                http.Response.bytes(200, body).with_content_type("application/octet-stream")
+            } })
+        }
+        if rid == 5 {
+            let maybe_name = query_get(query, "name")
             if maybe_name is .None {
-                send_text(fd, 400, "missing name")?
-                return
+                return http.Response.text(400, "missing name\n")
             }
             let name = maybe_name ?? ""
             if !is_safe_plan_name(name) {
-                send_text(fd, 400, "bad plan name")?
-                return
+                return http.Response.text(400, "bad plan name\n")
             }
-            let result = try parse(req.body.clone())
+            let data = bytes_vec(req.body_bytes())
+            let result = try parse(data.clone())
             let maybe_plan = result.ok()
             if maybe_plan is .None {
-                send_text(fd, 400, "invalid plan")?
-                return
+                return http.Response.text(400, "invalid plan\n")
             }
-            let path = "${cfg.plans_dir}/$name"
-            std.sys.Fs.write(path, req.body)?
-            send_text(fd, 200, "ok")?
-            return
+            let path = "plans/$name"
+            let ok = try { std.sys.Fs.write(path, data)?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !ok {
+                return http.Response.text(500, "write failed\n")
+            }
+            return http.Response.text(200, "ok\n")
         }
-        if req.path == "/api/play" {
-            let maybe_name = query_get(req.query, "name")
+        if rid == 6 {
+            let maybe_name = query_get(query, "name")
             if maybe_name is .None {
-                send_text(fd, 400, "missing name")?
-                return
+                return http.Response.text(400, "missing name\n")
             }
             let name = maybe_name ?? ""
             if !is_safe_plan_name(name) {
-                send_text(fd, 400, "bad plan name")?
-                return
+                return http.Response.text(400, "bad plan name\n")
             }
-            let path = "${cfg.plans_dir}/$name"
+            let path = "plans/$name"
             let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
             let result = try parse(move data)
             let maybe_plan = result.ok()
             if maybe_plan is .None {
-                send_text(fd, 404, "plan not found or invalid")?
-                return
+                return http.Response.text(404, "plan not found or invalid\n")
             }
             let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
             let loop_default = plan.loop_play
-            let maybe_loop = query_get(req.query, "loop")
+            let maybe_loop = query_get(query, "loop")
             let loop_play = if maybe_loop is .Some(v) {
                 let lv = maybe_loop ?? "0"
                 lv == "1" || lv == "true"
             } else {
                 loop_default
             }
-            let rate = query_u64(req.query, "rate", RATE)
-            player.start(move plan, loop_play, rate, BURST, now_ns)
-            send_text(fd, 200, "ok")?
-            return
+            let rate = query_u64(query, "rate", RATE)
+            let now = std.sys.Clock.now()
+            let _ = std.sync.Shared.with_mutex(player, { mut p => p.start(move plan, loop_play, rate, BURST, now) })
+            return http.Response.text(200, "ok\n")
         }
-        if req.path == "/api/stop" {
-            player.active = false
-            send_text(fd, 200, "ok")?
-            return
+        if rid == 7 {
+            let _ = std.sync.Shared.with_mutex(player, { mut p => p.active = false })
+            return http.Response.text(200, "ok\n")
         }
-        if req.path == "/api/reset" {
-            player.active = false
-            reset_state(mut state)
-            send_text(fd, 200, "ok")?
-            return
+        if rid == 8 {
+            let _ = std.sync.Shared.with_mutex(player, { mut p => p.active = false })
+            let _ = std.sync.Shared.with_mutex(canvas, { mut cv => reset_state(mut cv) })
+            return http.Response.text(200, "ok\n")
         }
-        if req.path == "/api/ingest" {
-            let _applied = apply_records7(mut state, req.body.view_of())
-            send_text(fd, 200, "ok")?
-            return
+        if rid == 9 {
+            let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
+                let _applied = apply_records7(mut cv, req.body_bytes())
+            } })
+            return http.Response.text(200, "ok\n")
         }
-        send_text(fd, 404, "not found")?
-        return
-    }
-    if req.path == "/" || req.path == "/index.html" {
-        serve_index(fd, cfg.web_dir)?
-        return
-    }
-    if req.path == "/api/config" {
-        send_json(fd, 200, std.json.encode(ConfigJson { width: WIDTH, height: HEIGHT, rate: RATE }))?
-        return
-    }
-    if req.path == "/api/canvas.rgb" {
-        let snap = snapshot_rgb(state)
-        send_body(fd, 200, "application/octet-stream", snap.view_of())?
-        return
-    }
-    if req.path == "/api/diffs" {
-        let since = query_u64(req.query, "since", 0)
-        let body = diffs_frame(state, since)
-        send_body(fd, 200, "application/octet-stream", body.view_of())?
-        return
-    }
-    if req.path == "/api/plans" {
-        send_json(fd, 200, plans_json(cfg.plans_dir))?
-        return
-    }
-    send_text(fd, 404, "not found")?
-}
-
-fn drain_udp(mut state: CanvasState, fd: std.os.Fd) needs { std.os.Libc } {
-    let buf: [u8; 65535] = [0; 65535]
-    while true {
-        let result = try std.os.recv_from_slice(fd, mut buf)
-        let maybe = result.ok()
-        if maybe is .Some(info) {
-            let n = info.len
-            let _applied = apply_records7(mut state, buf[0..n])
-        } else {
-            break
-        }
+        http.Response.text(404, "not found\n")
     }
 }
 
-pub struct ServerConfig {
-    pub port: u16,
-    pub udp_port: u16,
-    pub plans_dir: str,
-    pub web_dir: str,
-}
-
-pub fn run_server(cfg: ServerConfig) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    let exists = std.sys.Fs.exists(cfg.plans_dir) ?? false
-    if !exists {
-        let _created = std.sys.Fs.create_dir(cfg.plans_dir) ?? ()
-    }
-    let listener = std.os.tcp_listen(0x7f000001, cfg.port, 64)?
-    defer std.os.close_quiet(move listener)
-    std.os.set_nonblocking(listener)?
-    let udp_raw = std.os.socket_of(std.os.SOCK_DGRAM)?
-    let udp_fd = std.os.from_raw(udp_raw)
-    defer std.os.close_quiet(move udp_fd)
-    let udp_sa = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, cfg.udp_port)
-    std.os.bind(udp_fd, udp_sa)?
-    std.os.set_nonblocking(udp_fd)?
-    let state = CanvasState.new()
-    let player = Player.new()
-    let plans = cfg.plans_dir.clone()
-    std.sys.Stdio.eprintln("Pixelpings Lab: http://127.0.0.1:${cfg.port}/")
-    std.sys.Stdio.eprintln("  canvas ${WIDTH}x${HEIGHT}, rate ${RATE} px/s, burst ${BURST}")
-    std.sys.Stdio.eprintln("  UDP ingest: 127.0.0.1:${cfg.udp_port}")
-    std.sys.Stdio.eprintln("  plans dir: $plans")
-    std.sys.Stdio.eprintln("Ctrl-C to stop.")
-    let last_flush = std.sys.Clock.now()
-    while true {
-        let now = std.sys.Clock.now()
-        drain_udp(mut state, udp_fd)
-        loop {
-            let client = try { std.os.accept_nonblocking(listener)? } catch {
-                std.os.Errno { code } => {
-                    if code == std.os.EAGAIN {
-                        break
-                    } else {
-                        fail std.os.Errno { code: code }
-                    }
-                },
+fn tick_lab(_now: u64, udp_raw: i32, canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.sync.Shared<std.sync.Mutex<Player>>) -> http.TickAction needs { std.os.Libc, std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
+    let _ = std.sync.Shared.with_mutex(player, { mut p => {
+        let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
+            ensure_canvas(mut cv)
+            drain_udp_raw(udp_raw, mut cv)
+            tick_player(mut p, mut cv, now_ns)
+            if now_ns >= cv.last_flush_ns + 40_000_000 {
+                flush(mut cv)
+                cv.last_flush_ns = now_ns
             }
-            let client_raw = client.borrow().raw_fd()
-            let _ = std.os.fcntl_nonblocking(client_raw, false) ?? ()
-            let _handled = try { handle_conn(client, cfg, mut state, mut player, now)? } catch {
-                std.os.Errno { code } => {
-                    std.sys.Stdio.eprintln("pplab: connection error (errno $code)")
-                },
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("pplab: connection IO error")
-                },
-            }
-            std.os.close_quiet(move client)
-        }
-        tick_player(mut player, mut state, std.sys.Clock.now())
-        let now2 = std.sys.Clock.now()
-        if now2 >= last_flush + 40_000_000 {
-            flush(mut state)
-            last_flush = now2
-        }
-        std.sys.Clock.sleep(std.time.nanos(2_000_000))
-    }
-    0
+        } })
+    } })
+    .Continue
 }
 
 // ------------------------------------------------------------------ sender
@@ -1846,7 +1632,7 @@ pub fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  pplab plan <file> --x X --y Y [--width W] [--height H] [--fps N]")
     std.sys.Stdio.eprintln("            [--mono [THRESH]] [--budget N] [--loop|--no-loop] [-o out.pxpl]")
     std.sys.Stdio.eprintln("  pplab info <plan.pxpl>")
-    std.sys.Stdio.eprintln("  pplab serve [--port 8000] [--udp-port 9999] [--plans plans] [--web web]")
+    std.sys.Stdio.eprintln("  pplab serve [--port 8000] [--udp-port 9999]")
     std.sys.Stdio.eprintln("  pplab send <plan.pxpl> (--icmp6 | --udp host:port) [--rate N] [--burst N] [--loop|--once] [--passes N]")
     std.sys.Stdio.eprintln("  pplab keep <plan.pxpl> (--icmp6 | --udp host:port) [--interval SEC] [--region x,y,w,h] [--rate N] [--passes N]")
     std.sys.Stdio.eprintln("  pplab pixel <x> <y> <rrggbb> (--icmp6 | --udp host:port)")
@@ -1857,8 +1643,12 @@ pub fn usage() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.os.Libc, http.Client.Host } {
-        let code = try { run_cli()? } catch {
+    let canvas = std.sync.Shared.new_mutex<CanvasState>(CanvasState.new())
+    let player = std.sync.Shared.new_mutex<Player>(Player.new())
+    let tick_canvas = std.sync.Shared.share(canvas)
+    let tick_player = std.sync.Shared.share(player)
+    let code = provide { std.os.Libc, http.Client.Host, LabApp(canvas, player) } {
+        let code = try { run_cli(tick_canvas, tick_player)? } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("pplab: network error (errno $code)")
                 1
@@ -1890,9 +1680,14 @@ pub fn main() -> u8 {
         }
         code
     }
+    std.sync.Shared.release_mutex(move tick_canvas)
+    std.sync.Shared.release_mutex(move tick_player)
+    std.sync.Shared.release_mutex(move canvas)
+    std.sync.Shared.release_mutex(move player)
+    code
 }
 
-fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, http.Client } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
+fn run_cli(tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, tick_player: std.sync.Shared<std.sync.Mutex<Player>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, http.App } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
     let args = std.os.args()
     if args.len() < 1 {
         usage()
@@ -1905,7 +1700,7 @@ fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proce
         return cmd_info(args)?
     }
     if args[0] == "serve" {
-        return cmd_serve(args)?
+        return cmd_serve(args, tick_canvas, tick_player)?
     }
     if args[0] == "send" {
         return cmd_send(args)?
@@ -2048,11 +1843,9 @@ fn cmd_info(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { st
     0
 }
 
-fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+fn cmd_serve(args: Vec<str>, tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, tick_player: std.sync.Shared<std.sync.Mutex<Player>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.os.Errno } {
     let port: u64 = 8000
     let udp_port: u64 = 9999
-    let plans_dir = "plans"
-    let web_dir = "web"
     let i: u64 = 1
     while i < args.len() {
         let flag = args[i]
@@ -2066,27 +1859,43 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Lib
             if i < args.len() {
                 udp_port = std.num.parse_u64(args[i]) ?? udp_port
             }
-        } else if flag == "--plans" {
-            i += 1
-            if i < args.len() {
-                plans_dir = args[i].clone()
-            }
-        } else if flag == "--web" {
-            i += 1
-            if i < args.len() {
-                web_dir = args[i].clone()
-            }
         }
         i += 1
     }
-    let cfg = ServerConfig {
-        port: port.to_u16(),
-        udp_port: udp_port.to_u16(),
-        plans_dir: plans_dir,
-        web_dir: web_dir,
+    let exists = std.sys.Fs.exists("plans") ?? false
+    if !exists {
+        let _created = std.sys.Fs.create_dir("plans") ?? ()
     }
-    run_server(cfg)?;
-    0
+    let raw_sock = std.os.socket_of(std.os.SOCK_DGRAM)?
+    let udp_fd = std.os.from_raw(raw_sock)
+    defer std.os.close_quiet(move udp_fd)
+    let udp_sa = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, udp_port.to_u16())
+    std.os.bind(udp_fd, udp_sa)?
+    std.os.set_nonblocking(udp_fd)?
+    let udp_raw = udp_fd.borrow().raw_fd()
+    let _ = std.sync.Shared.with_mutex(tick_canvas, { mut cv => {
+        ensure_canvas(mut cv)
+        cv.last_flush_ns = std.sys.Clock.now()
+    } })
+    std.sys.Stdio.eprintln("Pixelpings Lab: http://127.0.0.1:${port}/")
+    std.sys.Stdio.eprintln("  canvas ${WIDTH}x${HEIGHT}, rate ${RATE} px/s, burst ${BURST}")
+    std.sys.Stdio.eprintln("  UDP ingest: 127.0.0.1:${udp_port}")
+    std.sys.Stdio.eprintln("Ctrl-C to stop.")
+    let opts = http.ServeOptions { tick_ms: .Some(4) }
+    let code = try {
+        let _ = http.serve_with(port.to_u16(), opts, { now => tick_lab(now, udp_raw, tick_canvas, tick_player) })?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("pplab: server IO error")
+            1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("pplab: route conflict")
+            1
+        },
+    }
+    code
 }
 
 fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client } fails { std.sys.IoError, http.ClientError } {

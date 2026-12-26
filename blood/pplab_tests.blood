@@ -243,17 +243,17 @@ test "canvas applies pixels, flushes diffs and resets" {
     assert st.pending.len() == 6
     flush(mut st)
     assert st.seq == 2
-    let snap = snapshot_rgb(st)
+    let snap = snapshot_rgb(mut st)
     assert snap.len() == 8 + WIDTH.to_u64() * HEIGHT.to_u64() * 3
     assert snap[8 + (2 * WIDTH.to_u64() + 1) * 3] == 9
-    let d = diffs_frame(st, 1)
+    let d = diffs_frame(mut st, 1)
     assert d[0] == 0
     assert d.len() == 9 + 6
     assert d[9 + 3] == 9 && d[9 + 4] == 8 && d[9 + 5] == 7
     reset_state(mut st)
-    let d2 = diffs_frame(st, 1)
+    let d2 = diffs_frame(mut st, 1)
     assert d2[0] == 1
-    let snap2 = snapshot_rgb(st)
+    let snap2 = snapshot_rgb(mut st)
     assert snap2[8] == BG_R && snap2[9] == BG_G && snap2[10] == BG_B
 }
 
@@ -262,7 +262,7 @@ test "records7 ingests little-endian coordinates" {
     let rec: [u8; 14] = [3, 0, 4, 0, 200, 100, 50, 1, 0, 2, 0, 9, 8, 7]
     let n = apply_records7(mut st, rec)
     assert n == 2
-    let snap = snapshot_rgb(st)
+    let snap = snapshot_rgb(mut st)
     assert snap[8 + (4 * WIDTH.to_u64() + 3) * 3] == 200
     assert snap[8 + (2 * WIDTH.to_u64() + 1) * 3] == 9
 }
@@ -289,7 +289,7 @@ test "player applies frames and finishes" {
     tick_player(mut p, mut st, now)
     assert !p.active
     assert st.total_pixels == 4
-    let snap = snapshot_rgb(st)
+    let snap = snapshot_rgb(mut st)
     assert snap[8 + (3 * WIDTH.to_u64() + 2) * 3] == 1
 }
 
