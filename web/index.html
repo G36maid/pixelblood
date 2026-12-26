@@ -1,62 +1,165 @@
 <!doctype html>
 <html lang="zh-Hant">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pixelpings Lab</title>
-  <link rel="stylesheet" href="/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixelpings Lab</title>
+<style>
+:root{--bg:#0b1026;--panel:#121936;--panel2:#182145;--line:#2a355f;--text:#e8ecf8;--muted:#93a0c4;--green:#75b54b;--pink:#dc0067;--amber:#ffcc00}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.4 ui-monospace,Menlo,monospace;overflow:hidden}
+body{display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:16px;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{font-weight:700;letter-spacing:.08em}.brand span{color:var(--green)}
+.conn{margin-left:auto;color:var(--amber)}.conn.live{color:var(--green)}
+main{flex:1;display:flex;min-height:0}
+#stage{flex:1;position:relative;overflow:hidden;background:#050816;cursor:grab}
+#stage.dragging{cursor:grabbing}
+#canvas{position:absolute;left:0;top:0;transform-origin:0 0;image-rendering:pixelated;background:#0b1026}
+aside{width:340px;flex:0 0 340px;border-left:1px solid var(--line);background:var(--panel);padding:14px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:0 0 8px}
+.row{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+input[type=number]{width:96px;background:var(--bg);color:var(--text);border:1px solid var(--line);padding:4px 6px;font:inherit}
+input[type=file]{width:100%;color:var(--muted);font:inherit}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:5px 10px;font:inherit;border-radius:4px;cursor:pointer}
+button:hover{border-color:var(--green);color:var(--green)}
+.plan{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center;margin-bottom:8px}
+.plan.playing{border-color:var(--green)}
+.plan-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-meta{grid-column:1/-1;color:var(--muted);font-size:11px}
+.badge{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--line)}
+.badge.ok{color:var(--green);border-color:var(--green)}.badge.bad{color:var(--pink);border-color:var(--pink)}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;margin:0 0 8px}
+code{color:var(--amber)}.muted{color:var(--muted)}.empty{color:var(--muted)}
+</style>
 </head>
 <body>
-  <header>
-    <div class="brand">PIXELPINGS <span>LAB</span></div>
-    <div class="stats">
-      <div class="stat"><b id="pps">0</b><small>px/s</small></div>
-      <div class="stat"><b id="total">0</b><small>px today</small></div>
-      <div class="stat"><b id="viewers">0</b><small>watching</small></div>
-    </div>
-    <div id="conn" class="conn">connecting…</div>
-  </header>
-  <main>
-    <section id="stage">
-      <canvas id="canvas" width="2560" height="1440"></canvas>
-      <div class="zoom-controls">
-        <button id="zoom-in" title="Zoom in">+</button>
-        <button id="zoom-out" title="Zoom out">−</button>
-        <button id="zoom-fit" title="Fit">Fit</button>
-      </div>
-      <div class="stage-hint">scroll / drag / double-click to fit</div>
+<header>
+  <div class="brand">PIXELPINGS <span>LAB</span></div>
+  <div class="muted" id="dims"></div>
+  <div id="conn" class="conn">connecting…</div>
+</header>
+<main>
+  <section id="stage"><canvas id="canvas" width="2560" height="1440"></canvas></section>
+  <aside>
+    <section>
+      <h2>Plans</h2>
+      <div class="row"><label>rate <input id="rate" type="number" min="0" step="1000" value="48000"></label><label><input id="loop" type="checkbox" checked> loop</label></div>
+      <div class="row"><input type="file" id="upload" accept=".pxpl"></div>
+      <div id="plans"></div>
+      <div class="row"><button id="stop">Stop</button><button id="reset">Reset</button></div>
     </section>
-    <aside id="side">
-      <section>
-        <h2>Local canvas</h2>
-        <p class="muted"><span id="dims"></span> · raw RGB snapshot + diff polling, served by Blood.</p>
-      </section>
-      <section>
-        <h2>Plans</h2>
-        <div class="row">
-          <label>rate <input id="rate" type="number" min="0" step="1000" value="48000"></label>
-          <label class="check"><input id="loop" type="checkbox" checked> loop</label>
-        </div>
-        <div class="row">
-          <input type="file" id="upload" accept=".pxpl">
-        </div>
-        <div id="plans" class="plans"><p class="empty">loading…</p></div>
-        <div class="row">
-          <button id="stop">Stop</button>
-          <button id="reset">Reset canvas</button>
-        </div>
-        <div id="nowplaying" class="nowplaying">idle</div>
-      </section>
-      <section class="hints">
-        <h2>Make a plan</h2>
-        <pre><code>./bin/pplab plan my.gif \
+    <section>
+      <h2>Make a plan</h2>
+      <pre><code>./bin/pplab plan art.gif \
   --x 1000 --y 600 --width 320 \
-  -o plans/demo.pxpl</code></pre>
-        <p class="muted" id="udp"></p>
-        <p class="muted">Blood sender:<br><code>./bin/pplab send plans/demo.pxpl --udp 127.0.0.1:9999</code></p>
-      </section>
-    </aside>
-  </main>
-  <script src="/app.js"></script>
+  -o plans/art.pxpl</code></pre>
+      <p class="muted">Play in browser, or stream from Blood:<br><code>./bin/pplab send plans/art.pxpl --udp 127.0.0.1:9999 --loop</code></p>
+      <p class="muted">UDP ingest: <code>127.0.0.1:9999</code><br>Keep a region with zero HTTP:<br><code>./bin/pplab keep plans/art.pxpl --icmp6 --interval 30 --region x,y,w,h</code></p>
+    </section>
+  </aside>
+</main>
+<script>
+(async function(){
+  'use strict';
+  const $=id=>document.getElementById(id);
+  const cfg=await (await fetch('/api/config',{cache:'no-store'})).json();
+  const W=cfg.width,H=cfg.height;
+  const canvas=$('canvas'); canvas.width=W; canvas.height=H;
+  const stage=$('stage');
+  const ctx=canvas.getContext('2d',{alpha:false});
+  $('dims').textContent=`${W} × ${H} @ ${cfg.rate} px/s`;
+  let img=ctx.createImageData(W,H);
+  { const d=img.data; for(let i=0;i<d.length;i+=4){d[i]=11;d[i+1]=16;d[i+2]=38;d[i+3]=255;} ctx.putImageData(img,0,0); }
+  let dirty=false;
+  (function tick(){ if(dirty){dirty=false;ctx.putImageData(img,0,0);} requestAnimationFrame(tick); })();
+
+  // fit + wheel zoom + drag
+  const view={s:1,ox:0,oy:0};
+  function size(){return {w:stage.clientWidth,h:stage.clientHeight};}
+  function clamp(){const {w,h}=size();const min=Math.min(w/W,h/H);view.s=Math.max(min,Math.min(40,view.s));const cw=W*view.s,ch=H*view.s;view.ox=cw<=w?(w-cw)/2:Math.min(0,Math.max(w-cw,view.ox));view.oy=ch<=h?(h-ch)/2:Math.min(0,Math.max(h-ch,view.oy));}
+  function apply(){canvas.style.transform=`translate(${view.ox}px,${view.oy}px) scale(${view.s})`;}
+  function fit(){const {w,h}=size();view.s=Math.min(w/W,h/H);view.ox=(w-W*view.s)/2;view.oy=(h-H*view.s)/2;apply();}
+  fit(); window.addEventListener('resize',()=>{clamp();apply();});
+  stage.addEventListener('wheel',e=>{e.preventDefault();const r=stage.getBoundingClientRect();const x=e.clientX-r.left,y=e.clientY-r.top;const f=e.deltaY<0?1.2:1/1.2;const min=Math.min(size().w/W,size().h/H);const ns=Math.max(min,Math.min(40,view.s*f));const k=ns/view.s;view.ox=x-(x-view.ox)*k;view.oy=y-(y-view.oy)*k;view.s=ns;clamp();apply();},{passive:false});
+  stage.addEventListener('dblclick',fit);
+  let drag=null;
+  stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;drag={x:e.clientX,y:e.clientY,ox:view.ox,oy:view.oy};stage.classList.add('dragging');stage.setPointerCapture(e.pointerId);});
+  stage.addEventListener('pointermove',e=>{if(!drag)return;view.ox=drag.ox+(e.clientX-drag.x);view.oy=drag.oy+(e.clientY-drag.y);clamp();apply();});
+  const end=()=>{drag=null;stage.classList.remove('dragging');};
+  stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+
+  // snapshot + diff polling
+  let since=0,busy=false;
+  function setConn(t,live){const el=$('conn');el.textContent=t;el.classList.toggle('live',!!live);}
+  function u64(dv,o){return dv.getUint32(o,true)+dv.getUint32(o+4,true)*4294967296;}
+  async function snapshot(){
+    if(busy)return; busy=true;
+    try{
+      const buf=await (await fetch('/api/canvas.rgb',{cache:'no-store'})).arrayBuffer();
+      since=u64(new DataView(buf,0,8),0);
+      const rgb=new Uint8Array(buf,8,W*H*3), d=img.data;
+      for(let i=0,p=0,q=0;i<W*H;i++,p+=4,q+=3){d[p]=rgb[q];d[p+1]=rgb[q+1];d[p+2]=rgb[q+2];d[p+3]=255;}
+      dirty=true; setConn('live',true);
+    }catch(e){setConn('offline',false);}
+    busy=false;
+  }
+  async function poll(){
+    if(busy){setTimeout(poll,80);return;}
+    try{
+      const buf=await (await fetch('/api/diffs?since='+since,{cache:'no-store'})).arrayBuffer();
+      if(buf.byteLength>=9){
+        const st=new DataView(buf,0,9).getUint8(0), seq=u64(new DataView(buf,1,8),0);
+        if(st===1){ await snapshot(); }
+        else{
+          const b=new Uint8Array(buf,9), n=(b.length/6)|0, d=img.data;
+          for(let i=0;i<n;i++){const o=i*6,idx=(b[o]<<16)|(b[o+1]<<8)|b[o+2],p=idx*4;d[p]=b[o+3];d[p+1]=b[o+4];d[p+2]=b[o+5];d[p+3]=255;}
+          if(n>0)dirty=true; since=seq; setConn('live',true);
+        }
+      }
+    }catch(e){setConn('offline',false);}
+    setTimeout(poll,80);
+  }
+  await snapshot(); setTimeout(poll,80);
+
+  // plans
+  let active=null;
+  const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  async function loadPlans(){
+    const box=$('plans');
+    let data;
+    try{data=await (await fetch('/api/plans',{cache:'no-store'})).json();}catch(e){box.innerHTML='<p class="empty">could not load plans</p>';return;}
+    box.innerHTML='';
+    if(!data.plans.length){box.innerHTML='<p class="empty">No plans yet. Run <code>./bin/pplab plan ...</code> into <code>plans/</code> or upload a .pxpl.</p>';return;}
+    for(const p of data.plans){
+      const el=document.createElement('div'); el.className='plan'; el.dataset.name=p.name;
+      const badge=p.budget_ok?'<span class="badge ok">fits</span>':'<span class="badge bad">over budget</span>';
+      const dur=p.duration_ms?(p.duration_ms/1000).toFixed(2)+'s':'static';
+      const meta=`${p.frames} frame${p.frames===1?'':'s'} · ${dur} · ${Number(p.total_pixels).toLocaleString()} px`
+        +(p.avg_px_per_s?` · avg ${Math.round(p.avg_px_per_s).toLocaleString()} px/s`:'')
+        +(p.peak_frame_px_per_s?` · peak ${Math.round(p.peak_frame_px_per_s).toLocaleString()} px/s`:'');
+      el.innerHTML=`<div class="plan-name">${esc(p.name)}</div>${badge}<div class="plan-meta">${esc(meta)}</div>`;
+      const btn=document.createElement('button'); btn.textContent='Play';
+      btn.addEventListener('click',async()=>{
+        const rate=Math.max(0,Number($('rate').value)||0), loop=$('loop').checked?1:0;
+        const res=await fetch(`/api/play?name=${encodeURIComponent(p.name)}&loop=${loop}&rate=${rate}`,{method:'POST'});
+        if(!res.ok) alert('play failed');
+        active=p.name; mark();
+      });
+      el.append(btn); box.append(el);
+    }
+    mark();
+  }
+  function mark(){document.querySelectorAll('.plan').forEach(el=>{const on=el.dataset.name===active;el.classList.toggle('playing',on);const b=el.querySelector('button');if(b)b.textContent=on?'Restart':'Play';});}
+  $('stop').onclick=async()=>{await fetch('/api/stop',{method:'POST'});active=null;mark();};
+  $('reset').onclick=async()=>{await fetch('/api/reset',{method:'POST'});active=null;mark();};
+  $('upload').onchange=async e=>{
+    const f=e.target.files[0]; e.target.value=''; if(!f)return;
+    if(!f.name.endsWith('.pxpl')){alert('choose a .pxpl plan file');return;}
+    const res=await fetch('/api/plan?name='+encodeURIComponent(f.name),{method:'POST',body:await f.arrayBuffer()});
+    if(!res.ok)alert('upload failed'); loadPlans();
+  };
+  await loadPlans();
+})();
+</script>
 </body>
 </html>
