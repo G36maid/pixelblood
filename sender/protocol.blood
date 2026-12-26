@@ -1,0 +1,118 @@
+namespace ppsend
+
+/// Error raised when a PXPL plan is malformed.
+@derive(Copy)
+pub struct PlanError {
+    pub code: u64
+}
+
+@derive(Copy)
+pub struct PxFrame {
+    pub delay_ms: u64
+    pub offset: u64
+    pub count: u64
+}
+
+@derive(Copy)
+pub struct PxPixel {
+    pub x: u16
+    pub y: u16
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub struct Plan {
+    pub data: Vec<u8>
+    pub frames: Vec<PxFrame>
+    pub loop_play: bool
+}
+
+/// Pack a decimal coordinate's digits as the IPv6 hex group (1280 -> 0x1280).
+fn decimal_group(v: u16) -> u16 {
+    ((v / 1000) % 10) << 12
+        | ((v / 100) % 10) << 8
+        | ((v / 10) % 10) << 4
+        | (v % 10)
+}
+
+/// Destination IPv6 bytes for a pixel, matching pixel-core.js.
+pub fn pixel_octets(x: u16, y: u16, r: u8, g: u8, b: u8, width: u16, height: u16) -> Option<[u8; 16]> {
+    if x >= width || y >= height {
+        return .None
+    }
+    let gx = decimal_group(x)
+    let gy = decimal_group(y)
+    let x_hi = (gx >> 8).to_u8()
+    let x_lo = (gx & 0xff).to_u8()
+    let y_hi = (gy >> 8).to_u8()
+    let y_lo = (gy & 0xff).to_u8()
+    .Some([
+        0x20, 0x01, 0x06, 0x78, 0x0e, 0xd0, 0x12, 0x25,
+        x_hi, x_lo, y_hi, y_lo, r, g, b, 0,
+    ])
+}
+
+fn u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8)
+        | (data[pos + 2].to_u32() << 16)
+        | (data[pos + 3].to_u32() << 24)
+}
+
+/// Parse a PXPL v1 plan.  See pplab/plan.py for the byte layout.
+pub fn parse(move data: Vec<u8>) -> Plan fails { PlanError } {
+    if data.len() < 16 {
+        fail PlanError { code: 1 }
+    }
+    if data[0] != 80 || data[1] != 88 || data[2] != 80 || data[3] != 76 {
+        fail PlanError { code: 2 }
+    }
+    if data[4] != 1 {
+        fail PlanError { code: 3 }
+    }
+    let flags = data[5]
+    let count = u32_le(data.view_of(), 8).to_u64()
+    if count > 1_000_000 {
+        fail PlanError { code: 4 }
+    }
+    let frames = Vec.with_capacity<PxFrame>(count)
+    let pos: u64 = 16
+    for _i in 0..count {
+        if pos + 8 > data.len() {
+            fail PlanError { code: 5 }
+        }
+        let delay = u32_le(data.view_of(), pos).to_u64()
+        let pixels = u32_le(data.view_of(), pos + 4).to_u64()
+        let start = pos + 8
+        let end = start + pixels * 8
+        if end > data.len() {
+            fail PlanError { code: 6 }
+        }
+        frames.push(PxFrame { delay_ms: delay, offset: start, count: pixels })
+        pos = end
+    }
+    if pos != data.len() {
+        fail PlanError { code: 7 }
+    }
+    Plan { data: data, frames: frames, loop_play: (flags & 1) != 0 }
+}
+
+pub fn Plan.frame_count(p: Plan) -> u64 {
+    p.frames.len()
+}
+
+pub fn Plan.frame(p: Plan, index: u64) -> PxFrame {
+    p.frames[index]
+}
+
+pub fn pixel_of(data: [u8], frame: PxFrame, index: u64) -> PxPixel {
+    let o = frame.offset + index * 8
+    PxPixel {
+        x: data[o].to_u16() | (data[o + 1].to_u16() << 8),
+        y: data[o + 2].to_u16() | (data[o + 3].to_u16() << 8),
+        r: data[o + 4],
+        g: data[o + 5],
+        b: data[o + 6],
+    }
+}
