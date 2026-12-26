@@ -1,0 +1,49 @@
+namespace ppsend
+
+/// Token-bucket pacer: pixels per second with a burst allowance.
+@derive(Copy)
+pub struct Pacer {
+    pub rate: f64
+    pub burst: f64
+    pub tokens: f64
+    pub last_ns: u64
+}
+
+pub fn Pacer.new(rate: u64, burst: u64, now_ns: u64) -> Pacer {
+    let rate_f = rate.to_f64()
+    let burst_f = burst.to_f64()
+    Pacer { rate: rate_f, burst: burst_f, tokens: burst_f, last_ns: now_ns }
+}
+
+pub fn Pacer.refill(mut p: Pacer, now_ns: u64) -> () {
+    if now_ns > p.last_ns {
+        let dt = (now_ns - p.last_ns).to_f64()
+        let next = p.tokens + dt * p.rate / 1_000_000_000.0
+        p.tokens = if next > p.burst { p.burst } else { next }
+        p.last_ns = now_ns
+    }
+}
+
+/// Consume up to `want` tokens, waiting for at least one if needed.
+/// A rate of 0 means unlimited.
+pub fn Pacer.take(mut p: Pacer, want: u64) -> u64 needs { std.sys.Clock } {
+    if want == 0 {
+        return 0
+    }
+    if p.rate <= 0.0 {
+        return want
+    }
+    loop {
+        let now = std.sys.Clock.now()
+        p.refill(now)
+        if p.tokens >= 1.0 {
+            let avail = p.tokens.to_u64()
+            let n = if avail < want { avail } else { want }
+            p.tokens -= n.to_f64()
+            return n
+        }
+        let need = (1.0 - p.tokens) / p.rate * 1_000_000_000.0
+        let ns = need.to_u64() + 1000
+        std.sys.Clock.sleep(std.time.nanos(ns))
+    }
+}
