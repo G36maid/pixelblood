@@ -7,6 +7,7 @@
 blood/package.blood      package pplab（entry pplab.main, toolchain 0.0.23, ffi, deps image+http）
 blood/package.lock       鎖定 image / http / html / schedule / tls / tls.io
 blood/pplab.blood        全部實作：protocol / pacer / plan builder / media / server / sender / keep / CLI
+                         （本地 server 用 Blood 內建 pkg/http 的 http.App + http.serve_with，不是手寫 HTTP parser）
 blood/pplab_tests.blood  20 個測試
 web/index.html           本地網頁畫布（CSS + JS 內嵌在單一 HTML）
 examples/                sample.png / sample.gif
@@ -40,6 +41,7 @@ make build      # bin/pplab
 ./bin/pplab info plans/sample.pxpl            # 摘要 + 速率預算（JSON）
 
 ./bin/pplab serve                             # 本地沙盒：http://127.0.0.1:8000/（UDP 127.0.0.1:9999）
+#   可選：--port 8000 --udp-port 9999；plans/ 與 web/index.html 固定在目前目錄
 ./bin/pplab send plans/sample.pxpl --udp 127.0.0.1:9999 --rate 45000 --loop
 ./bin/pplab send plans/sample.pxpl --icmp6 --rate 45000 --loop
 ./bin/pplab pixel 1280 720 dc0067 --icmp6
@@ -78,7 +80,8 @@ make build      # bin/pplab
 
 ## 本地 server API（`pplab serve`）
 
-http://127.0.0.1:8000/ 提供單檔 `web/index.html`。API：
+http://127.0.0.1:8000/ 提供單檔 `web/index.html`；由 Blood 內建 `pkg/http` server（`http.App` 路由 +
+`http.serve_with`，每 4ms 的 tick 同時 drain UDP 並推進播放器）提供，沒有手寫 HTTP parser。API：
 
 | Method | Path | 說明 |
 |---|---|---|
@@ -95,7 +98,7 @@ http://127.0.0.1:8000/ 提供單檔 `web/index.html`。API：
   frame 像素轉成 7-byte 記錄（每 512 筆一個 datagram）。
 - 6-byte diff record = 3-byte big-endian `idx = y*width+x` + R,G,B（與真 server 的 SSE `px` 批次格式相同）。
 - diff 歷史是 256 批的環形緩衝（40ms flush → 約 10 秒），太舊的 `since` 會回 status 1。
-- 靜態檔只 serve `/` 與 `/index.html`（單檔 UI，內嵌 CSS/JS）。
+- 靜態檔只 serve `/`（單檔 UI，內嵌 CSS/JS）；`plans/` 與 `web/` 固定相對於執行目錄。
 
 ## PXPL v1 計畫格式
 
