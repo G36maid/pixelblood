@@ -8,7 +8,7 @@ blood/package.blood      package pplab（entry pplab.main, toolchain 0.0.23, ffi
 blood/package.lock       鎖定 image / http / html / schedule / tls / tls.io
 blood/pplab.blood        全部實作：protocol / pacer / plan builder / media / server / sender / keep / CLI
                          （本地 server 用 Blood 內建 pkg/http 的 http.App + http.serve_with，不是手寫 HTTP parser）
-blood/pplab_tests.blood  20 個測試
+blood/pplab_tests.blood  21 個測試
 web/index.html           本地網頁畫布（CSS + JS 內嵌在單一 HTML）
 examples/                sample.png / sample.gif
 Makefile                 test / lint / build / serve / clean
@@ -20,11 +20,12 @@ Makefile                 test / lint / build / serve / clean
 - Clang 16+。
 - 第一次 `blood test` / `blood check` 需要網路抓鎖定的套件（`image`、`http` 等）。
 - 影片才需要 `ffmpeg` / `ffprobe`；圖片與 GIF 由 Blood `image` 套件原生解碼。
+- 透明圖片：靜態圖的 alpha=0 像素會略過（保留底下的畫布），半透明像素（1–254）先與畫布底色 `0b1026` 做 alpha blending 再送出，不透明像素送原色；GIF／影片整塊疊在 `0b1026` 上。
 - `snapshot` / `config` 是原生 HTTPS（`http.Client` + `pkg/tls`，沒有外部 `curl`）。
 - 真畫布需要 IPv6 + ICMPv6 datagram socket（Linux `ping_group_range` 允許即可，免 root）。
 
 ```sh
-make test       # blood test（20 個測試）
+make test       # blood test（21 個測試）
 make lint       # blood lint（0 findings）
 make build      # bin/pplab
 ```
@@ -32,7 +33,7 @@ make build      # bin/pplab
 ## 指令
 
 ```sh
-# 圖片 / GIF / 影片 → PXPL 計畫（圖片透明像素預設跳過；GIF/影片疊在背景色 0b1026）
+# 圖片 / GIF / 影片 → PXPL 計畫（alpha=0 略過、半透明與底色 0b1026 混合；GIF/影片疊在背景色上）
 ./bin/pplab plan examples/sample.gif --x 1000 --y 600 --width 32 --height 32 -o plans/sample.pxpl
 
 # 影片：--fps N（預設 10，每幀 delay=1000/fps ms）、--mono [THRESH]、--budget N
@@ -111,7 +112,7 @@ frame_count (4) | reserved (4)
 
 每幀：`delay_ms u32 | pixel_count u32 | pixel_count × 8-byte record (x u16, y u16, r u8, g u8, b u8, pad u8)`。
 
-- Frame 0 是完整塗滿（圖片：alpha>0 的像素；GIF/video：整塊矩形疊在背景上）。
+- Frame 0 是完整塗滿（圖片：alpha>0 的像素，半透明先和 `0b1026` 混合；GIF/video：整塊矩形疊在背景上）。
 - 之後每幀只放相對前一幀有變色的像素（`--budget` 依 luminance 變化取最顯著者）。
 - 播放：frame 0 立刻送出；`delay_ms` 是這幀停留到下一幀的時間；`loop` 時最後一幀的 delay 繞回 frame 0。
 - 靜態圖：1 幀、delay 0、不 loop。GIF：delay 用 GIF 原延遲（≤10ms→100ms、<20ms→20ms），預設 loop。
@@ -134,6 +135,6 @@ frame_count (4) | reserved (4)
 ## 測試
 
 ```sh
-make test   # 20 個測試：protocol / pacer / plan builder / media fixtures / server state / player / remote stub
+make test   # 21 個測試：protocol / pacer / plan builder / media fixtures / server state / player / remote stub
 make lint   # 0 findings
 ```
