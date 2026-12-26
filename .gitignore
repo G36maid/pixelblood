@@ -1,10 +1,12 @@
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
+# build output
 bin/
+
+# Blood tool store
 .blood/
+
+# generated plans / snapshots
 plans/*.pxpl
 plans/*.png
 plans/*.gif
 plans/*.mp4
+canvas*.png

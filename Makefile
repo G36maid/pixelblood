@@ -1,29 +1,20 @@
-PYTHON ?= python3
 BLOOD ?= blood
 export PATH := $(HOME)/.blood/bin:$(PATH)
 
-.PHONY: test test-py test-blood build serve samples lint clean
+.PHONY: test lint build serve clean
 
-test: test-py test-blood
-
-test-py:
-	$(PYTHON) -m unittest discover -s tests -v
-
-test-blood:
-	cd sender && $(BLOOD) test
+test:
+	cd blood && $(BLOOD) test
 
 lint:
-	cd sender && $(BLOOD) lint
+	cd blood && $(BLOOD) lint
 
 build:
 	mkdir -p bin
-	cd sender && $(BLOOD) build ppsend.main -o ../bin/ppsend
+	cd blood && $(BLOOD) build pplab.main -o ../bin/pplab
 
-serve:
-	$(PYTHON) -m pplab serve
-
-samples:
-	$(PYTHON) examples/make_samples.py
+serve: build
+	./bin/pplab serve
 
 clean:
 	rm -rf bin
