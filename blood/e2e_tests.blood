@@ -1,0 +1,194 @@
+namespace pplab
+
+fn e2e_start_server(port: u16, udp_port: u16) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    let script = "cd .. && exec ./bin/pplab serve --port $port --udp-port $udp_port >/dev/null 2>&1 & echo $$!"
+    std.sys.arg(mut cmd, script)
+    let out = std.sys.Process.run(cmd)?
+    std.num.parse_u64(out.stdout.trim()) ?? 0
+}
+
+fn e2e_connect(port: u16) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let attempts: u64 = 0
+    loop {
+        let fd = try { std.os.tcp_connect(0x7f000001, port, .None)? } catch {
+            std.os.Errno { code } => {
+                if attempts < 100 {
+                    attempts += 1
+                    std.sys.Clock.sleep(std.time.millis(50))
+                    continue
+                } else {
+                    fail std.os.Errno { code: code }
+                }
+            },
+        }
+        break fd
+    }
+}
+
+fn e2e_request(port: u16, method: str, path: str, body: [u8]) -> (u16, Vec<u8>) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let fd = e2e_connect(port)?
+    defer std.os.close_quiet(move fd)
+    let req = std.bytes.Bytes.with_capacity(256 + body.len())
+    req.push_str(method)
+    req.push_str(" ")
+    req.push_str(path)
+    req.push_str(" HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: ")
+    req.push_u64(body.len())
+    req.push_str("\r\n\r\n")
+    req.push_bytes(body)
+    std.os.send_all(fd, req.view_of())?
+    let buf = std.bytes.Bytes.with_capacity(2048)
+    let chunk: [u8; 8192] = [0; 8192]
+    loop {
+        let n = std.os.recv(fd, mut chunk)?
+        if n == 0 {
+            break
+        }
+        for i in 0..n {
+            buf.push_byte(chunk[i])
+        }
+    }
+    let data = buf.view_of()
+    if data.len() < 16 {
+        return (0, Vec.new<u8>())
+    }
+    let head_end: u64 = 0
+    let found = false
+    for i in 0..(data.len() - 3) {
+        if !found && data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            head_end = i + 4
+            found = true
+        }
+    }
+    if !found || data.len() < 12 {
+        return (0, Vec.new<u8>())
+    }
+    let status: u16 = ((data[9].to_u16() - 48) * 100
+        + (data[10].to_u16() - 48) * 10
+        + (data[11].to_u16() - 48))
+    let out = Vec.with_capacity<u8>(data.len() - head_end)
+    for i in head_end..data.len() {
+        out.push(data[i])
+    }
+    (status, out)
+}
+
+fn e2e_status_text(port: u16) -> str needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let res = e2e_request(port, "GET", "/api/status", b"")?
+    std.text.from_utf8(res.1) ?? ""
+}
+
+fn e2e_wait_status(port: u16, needle: str) -> str needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let attempts: u64 = 0
+    loop {
+        let text = e2e_status_text(port)?
+        if text.contains(needle) || attempts >= 120 {
+            break text
+        }
+        attempts += 1
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+fn e2e_scenario(port: u16) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let cfg_res = e2e_request(port, "GET", "/api/config", b"")?
+    if cfg_res.0 != 200 {
+        return false
+    }
+    if !(std.text.from_utf8(cfg_res.1) ?? "").contains("\"width\":2560") {
+        return false
+    }
+
+    let idx_res = e2e_request(port, "GET", "/", b"")?
+    if idx_res.0 != 200 || !(std.text.from_utf8(idx_res.1) ?? "").contains("PIXELBLOOD") {
+        return false
+    }
+
+    let png = std.sys.Fs.read("../examples/sample.png")?
+    let upload = e2e_request(port, "POST", "/api/upload?name=e2e.png&x=10&y=10&width=8&height=8&loop=0", png.view_of())?
+    if upload.0 != 200 {
+        return false
+    }
+
+    let plans = e2e_request(port, "GET", "/api/plans", b"")?
+    if plans.0 != 200 || !(std.text.from_utf8(plans.1) ?? "").contains("e2e.pxpl") {
+        return false
+    }
+
+    let preview = e2e_request(port, "GET", "/api/preview?name=e2e.pxpl", b"")?
+    if preview.0 != 200 || preview.1.len() < 8 || preview.1[0] != 137 || preview.1[1] != 80 || preview.1[2] != 78 || preview.1[3] != 71 {
+        return false
+    }
+
+    let play = e2e_request(port, "POST", "/api/play?name=e2e.pxpl&passes=1&rate=0", b"")?
+    if play.0 != 200 {
+        return false
+    }
+    let after_play = e2e_wait_status(port, "\"mode\":\"idle\"")?
+    if !after_play.contains("\"mode\":\"idle\"") {
+        return false
+    }
+
+    let maint = e2e_request(port, "POST", "/api/maintain?name=e2e.pxpl", b"")?
+    if maint.0 != 200 {
+        return false
+    }
+    let in_maint = e2e_wait_status(port, "\"mode\":\"maintenance\"")?
+    if !in_maint.contains("\"target_missing\":0") {
+        return false
+    }
+
+    // overwrite the magenta centre of the 8x8 target, then wait for maintenance repair
+    let rec: [u8; 7] = [13, 0, 13, 0, 0, 0, 0]
+    let ingest = e2e_request(port, "POST", "/api/ingest", rec)?
+    if ingest.0 != 200 {
+        return false
+    }
+    let repaired = e2e_wait_status(port, "\"target_missing\":0")?
+    if !repaired.contains("\"mode\":\"maintenance\"") || !repaired.contains("\"target_missing\":0") {
+        return false
+    }
+
+    let diffs = e2e_request(port, "GET", "/api/diffs?since=0", b"")?
+    if diffs.0 != 200 || diffs.1.len() < 9 {
+        return false
+    }
+
+    let stop = e2e_request(port, "POST", "/api/stop", b"")?
+    let reset = e2e_request(port, "POST", "/api/reset", b"")?
+    if stop.0 != 200 || reset.0 != 200 {
+        return false
+    }
+    let idle = e2e_wait_status(port, "\"mode\":\"idle\"")?
+    if !idle.contains("\"mode\":\"idle\"") {
+        return false
+    }
+
+    let del = e2e_request(port, "POST", "/api/delete?name=e2e.pxpl", b"")?
+    if del.0 != 200 {
+        return false
+    }
+    let plans2 = e2e_request(port, "GET", "/api/plans", b"")?
+    if (std.text.from_utf8(plans2.1) ?? "").contains("e2e.pxpl") {
+        return false
+    }
+    true
+}
+
+@tag("e2e")
+@timeout(ms: 60000)
+test "e2e: local server upload, preview, play, maintenance, repair, diff, reset, delete" {
+    provide { std.sys.Host, std.os.Libc } {
+        let port: u16 = 19123
+        let pid = e2e_start_server(port, 31423)?
+        let ok = try { e2e_scenario(port)? } catch {
+            std.os.Errno { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        let _killed = std.sys.Process.kill(pid, 9) ?? ()
+        let _removed = std.sys.Fs.remove("../plans/e2e.pxpl") ?? ()
+        assert ok
+    }
+}
