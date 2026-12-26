@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+bin/
+.blood/
+plans/*.pxpl
+plans/*.png
+plans/*.gif
+plans/*.mp4
