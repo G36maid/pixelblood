@@ -41,8 +41,12 @@ Implementation: `blood/protocol.blood` (`decimal_group`, `pixel_octets`), `blood
     (observed ~10–15 batches/s; ~10k–18k pixels per batch at 2026-12-26 load).
   - `event: stats` → JSON `{time,date,pixelsToday,networksToday,pixelsPerSecond,viewers}` (~1/s).
   - `event: reset`, `display`, `fade` exist as well.
-- Remote helpers in `pplab`: `config` and `snapshot` shell out to `curl` (no TLS stack in our binary).
-- `pplab snapshot` / `pplab config` accept `--server URL` (default `https://pixelpings.ffmuc.net`).
+- Remote helpers in `pplab` are native Blood HTTPS GETs (`blood/remote.blood`): `http.ClientRequest.get(...)`
+  with timeouts + `with_max_response_bytes`, `http.Client.execute(req)?`, then `filter_status_ok()?`.
+  TLS comes from `pkg/tls` via `http.Client.Host`; there is **no curl subprocess**.
+  (`pkg/http` TLS/crypto is flagged pre-alpha/unaudited upstream; this is only used for the canvas helpers.)
+- `pplab snapshot` / `pplab config` accept `--server URL` (default `https://pixelpings.ffmuc.net`);
+  responses are capped (16 MiB for PNG, 64 KiB for config) and non-2xx fails with `http.ClientError`.
 
 ## 3. Local lab server (`blood/server.blood`)
 
@@ -174,15 +178,17 @@ One binary: `blood build pplab.main -o ../bin/pplab` (from `blood/`), or `make b
 ## 7. Blood project layout
 
 ```
-blood/package.blood        package pplab, entry pplab.main, toolchain 0.0.23, ffi: Ffi {}, dep image
-blood/package.lock         pinned image package (v0.0.23 tag)
+blood/package.blood        package pplab, entry pplab.main, toolchain 0.0.23, ffi: Ffi {}, deps image + http
+                           grants: schedule (Clock), tls (Fs), tls.io (Fs, Net)
+blood/package.lock         pinned packages (image, http, html, schedule, tls, tls.io)
 blood/protocol.blood       address codec, PXPL parse/writer, PlanSummary, hex/json helpers
+blood/remote.blood         native HTTPS GET helpers (http.Client + pkg/tls)
 blood/pacer.blood          token bucket
 blood/media.blood          image/GIF/video → RGB frames + style/mono/palette/backdrop
 blood/planbuild.blood      PlanBuilder (frame deltas, budget selection, PXPL bytes)
 blood/server.blood         local HTTP server + UDP ingest + player state machine + JSON types
 blood/sender.blood         ICMPv6/UDP pixel sender (blocking pacer)
 blood/main.blood           CLI dispatch, plan/info/serve/send/pixel/snapshot/config
-blood/*_tests.blood        26 tests run by `blood test`
+blood/*_tests.blood        28 tests run by `blood test`
 web/                       local web canvas (raw RGB + diff polling)
 ```

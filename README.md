@@ -13,13 +13,14 @@ blood/                 Blood 套件 pplab（唯一實作）
   package.blood        package manifest（toolchain 0.0.23, ffi, dep: image）
   package.lock         鎖定的 image 套件版本
   protocol.blood       位址編碼、PXPL 讀寫/解析、PlanSummary、十六進位輔助
+  remote.blood         原生 HTTPS GET（http.Client + pkg/tls；config / snapshot 用）
   pacer.blood          token bucket（blocking take / non-blocking try_take）
   media.blood          圖片/GIF（Blood image 套件）、影片（ffmpeg）→ RGB frames + 樣式
   planbuild.blood      PlanBuilder：首幀全畫、差分包、--budget 取顯著變化、PXPL writer
   server.blood         本地 server：raw RGB snapshot、diff polling、UDP ingest、播放 state machine
   sender.blood         ICMPv6 / UDP sender（send / pixel）
   main.blood           CLI：plan / info / serve / send / pixel / snapshot / config
-  *_tests.blood        Blood 測試（26 個）
+  *_tests.blood        Blood 測試（28 個）
 web/                   本地網頁畫布（index.html / app.js / style.css）
 examples/              範例 PNG / GIF fixtures
 docs/protocol.md       所有 wire protocol、本地 API、PXPL 規格與觀察筆記
@@ -28,16 +29,16 @@ Makefile               test / lint / build / serve / clean
 
 ## 需求
 
-- **Blood 0.0.23**：manifest 會用 `toolchain: "0.0.23"` 自動切換/下載（`blood toolchain install 0.0.23`）。第一次 `blood pkg lock/test` 需要網路抓 `image` 套件（已鎖在 `package.lock`）。
+- **Blood 0.0.23**：manifest 會用 `toolchain: "0.0.23"` 自動切換/下載（`blood toolchain install 0.0.23`）。第一次 `blood pkg lock/test` 需要網路抓 `image` / `http` 等套件（已鎖在 `package.lock`）。
 - Clang 16+（Blood 原生後端需要；本機是 clang 23）。
 - 影片需要 `ffmpeg` / `ffprobe`（圖片與 GIF 由 Blood 的 `image` 套件原生處理）。
-- `curl` 只用於 `snapshot` / `config` 這兩個遠端輔助命令。
+- `snapshot` / `config` 直接使用 Blood 的 `pkg/http` client（`http.Client` + `pkg/tls`；**不需要 curl**）。`pkg/http` 的 TLS/crypto 在上游仍是 pre-alpha/未審計，只用在這個畫布輔助命令。
 - 真的送畫布需要 IPv6，以及可用的 ICMPv6 datagram socket（Linux `ping_group_range` 允許即可，不需要 root）。
 
 ## 快速開始
 
 ```sh
-make test          # cd blood && blood test（26 個測試）
+make test          # cd blood && blood test（28 個測試）
 make build         # 產生 bin/pplab
 ```
 
@@ -103,7 +104,7 @@ make build         # 產生 bin/pplab
 # 先確認 config（目前實測：2560x1440、rate 48000 px/s、burst 48000、globalRate 700000）
 ./bin/pplab config
 
-# 抓目前畫布快照（curl 輔助）
+# 抓目前畫布快照（原生 HTTPS client，直接寫入 PNG）
 ./bin/pplab snapshot -o canvas.png
 
 # 單顆測試
@@ -147,7 +148,7 @@ UDP ingest（預設 `127.0.0.1:9999`）收同樣的 7-byte 記錄，一個 datag
 ## 測試與 lint
 
 ```sh
-make test     # 26 個 Blood 測試：protocol / pacer / plan builder / media fixtures / server state / player
+make test     # 28 個 Blood 測試：protocol / pacer / plan builder / media fixtures / server state / player / remote HTTP stub
 make lint     # blood lint
 ```
 
