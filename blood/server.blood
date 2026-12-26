@@ -1,0 +1,912 @@
+namespace pplab
+
+@derive(std.Json)
+pub struct ConfigJson {
+    pub width: u32
+    pub height: u32
+    pub rate: u64
+    pub burst: u64
+    pub global_rate: u64
+    pub background: str
+    pub prefix: str
+    pub fade_seconds: u64
+    pub frozen: bool
+    pub demo: bool
+    pub http_ping: bool
+    pub udp_ingest: str
+}
+
+@derive(std.Json, Copy)
+pub struct StatsJson {
+    pub pixels_today: u64
+    pub networks_today: u64
+    pub pixels_per_second: u64
+    pub viewers: u64
+}
+
+@derive(std.Json)
+pub struct PlanJson {
+    pub name: str
+    pub frames: u64
+    pub duration_ms: u64
+    pub total_pixels: u64
+    pub first_frame_pixels: u64
+    pub max_frame_pixels: u64
+    pub avg_px_per_s: u64
+    pub peak_frame_px_per_s: u64
+    pub bytes: u64
+    pub loop_play: bool
+    pub budget_ok: bool
+    pub peak_over: bool
+    pub avg_over: bool
+    pub first_over_burst: bool
+    pub peak_limit: u64
+}
+
+@derive(std.Json)
+pub struct PlansJson {
+    pub plans: Vec<PlanJson>
+}
+
+@derive(std.Json)
+pub struct StatusJson {
+    pub playing: bool
+    pub name: str
+    pub frame: u64
+    pub frames: u64
+    pub passes: u64
+    pub loop_play: bool
+    pub rate: u64
+}
+
+@derive(std.Json)
+pub struct PlayJson {
+    pub ok: bool
+    pub name: str
+    pub loop_play: bool
+    pub rate: u64
+}
+
+@derive(std.Json, Copy)
+pub struct OkJson {
+    pub ok: bool
+}
+
+@derive(std.Json, Copy)
+pub struct IngestJson {
+    pub applied: u64
+}
+
+pub struct ServerConfig {
+    pub port: u16
+    pub udp_port: u16
+    pub plans_dir: str
+    pub web_dir: str
+    pub width: u32
+    pub height: u32
+    pub rate: u64
+    pub burst: u64
+    pub bg_hex: str
+    pub bg_r: u8
+    pub bg_g: u8
+    pub bg_b: u8
+}
+
+pub struct CanvasState {
+    pub width: u32
+    pub height: u32
+    pub bg_r: u8
+    pub bg_g: u8
+    pub bg_b: u8
+    pub pixels: Vec<u8>
+    pub pending: Vec<u8>
+    pub seq: u64
+    pub epoch_seq: u64
+    pub hist_seq: Vec<u64>
+    pub hist_data: Vec<Vec<u8>>
+    pub pps_count: u64
+    pub pps_start_ns: u64
+    pub pps_value: u64
+    pub total_pixels: u64
+}
+
+pub fn CanvasState.new(width: u32, height: u32, r: u8, g: u8, b: u8) -> CanvasState {
+    let count = width.to_u64() * height.to_u64()
+    let pixels = Vec.with_capacity<u8>(count * 3)
+    for _i in 0..count {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+    }
+    let hist_seq = Vec.with_capacity<u64>(256)
+    let hist_data = Vec.with_capacity<Vec<u8>>(256)
+    for _i in 0..256 {
+        hist_seq.push(0)
+        hist_data.push(Vec.new<u8>())
+    }
+    CanvasState {
+        width: width,
+        height: height,
+        bg_r: r,
+        bg_g: g,
+        bg_b: b,
+        pixels: pixels,
+        pending: Vec.new<u8>(),
+        seq: 1,
+        epoch_seq: 1,
+        hist_seq: hist_seq,
+        hist_data: hist_data,
+        pps_count: 0,
+        pps_start_ns: 0,
+        pps_value: 0,
+        total_pixels: 0,
+    }
+}
+
+fn push_u64_le(mut b: std.bytes.Bytes, v: u64) {
+    for i in 0..8 {
+        b.push_byte(((v >> (i * 8)) & 0xff).to_u8())
+    }
+}
+
+fn apply_pixel(mut state: CanvasState, x: u32, y: u32, r: u8, g: u8, b: u8) {
+    if x >= state.width || y >= state.height {
+        return
+    }
+    let idx = y.to_u64() * state.width.to_u64() + x.to_u64()
+    let o = idx * 3
+    state.pixels[o] = r
+    state.pixels[o + 1] = g
+    state.pixels[o + 2] = b
+    state.pending.push(((idx >> 16) & 0xff).to_u8())
+    state.pending.push(((idx >> 8) & 0xff).to_u8())
+    state.pending.push((idx & 0xff).to_u8())
+    state.pending.push(r)
+    state.pending.push(g)
+    state.pending.push(b)
+    state.total_pixels += 1
+    state.pps_count += 1
+}
+
+fn apply_records7(mut state: CanvasState, data: [u8]) -> u64 {
+    let n = data.len() / 7
+    for i in 0..n {
+        let o = i * 7
+        let x = data[o].to_u32() | (data[o + 1].to_u32() << 8)
+        let y = data[o + 2].to_u32() | (data[o + 3].to_u32() << 8)
+        apply_pixel(mut state, x, y, data[o + 4], data[o + 5], data[o + 6])
+    }
+    n
+}
+
+fn apply_plan_frame(mut state: CanvasState, data: [u8], frame: PxFrame, from: u64, count: u64) {
+    for k in from..from + count {
+        let px = pixel_of(data, frame, k)
+        apply_pixel(mut state, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
+    }
+}
+
+fn flush(mut state: CanvasState) {
+    if state.pending.len() == 0 {
+        return
+    }
+    state.seq += 1
+    let data = std.mem.take(mut state.pending)
+    let slot = state.seq % 256
+    state.hist_seq[slot] = state.seq
+    state.hist_data[slot] = data
+}
+
+fn reset_state(mut state: CanvasState) {
+    let count = state.width.to_u64() * state.height.to_u64()
+    for i in 0..count {
+        let o = i * 3
+        state.pixels[o] = state.bg_r
+        state.pixels[o + 1] = state.bg_g
+        state.pixels[o + 2] = state.bg_b
+    }
+    state.pending.clear()
+    state.total_pixels = 0
+    state.pps_count = 0
+    state.pps_value = 0
+    state.seq += 1
+    state.epoch_seq = state.seq
+    for i in 0..256 {
+        state.hist_seq[i] = 0
+    }
+}
+
+fn snapshot_rgb(state: CanvasState) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(state.pixels.len() + 8)
+    push_u64_le(mut out, state.seq)
+    out.push_bytes(state.pixels.view_of())
+    out.into_vec()
+}
+
+fn diffs_frame(state: CanvasState, since: u64) -> Vec<u8> {
+    let oldest: u64 = if state.seq >= 256 { state.seq - 255 } else { 1 }
+    let need_reset = since > state.seq || since < state.epoch_seq || (since < state.seq && since + 1 < oldest)
+    let out = std.bytes.Bytes.with_capacity(256)
+    if need_reset {
+        out.push_byte(1)
+        push_u64_le(mut out, state.seq)
+        return out.into_vec()
+    }
+    out.push_byte(0)
+    push_u64_le(mut out, state.seq)
+    if since < state.seq {
+        let start = since + 1
+        for k in start..=state.seq {
+            let slot = k % 256
+            if state.hist_seq[slot] == k {
+                out.push_bytes(state.hist_data[slot].view_of())
+            }
+        }
+    }
+    out.into_vec()
+}
+
+fn stats_json(mut state: CanvasState, now_ns: u64) -> str {
+    let elapsed = if now_ns > state.pps_start_ns { now_ns - state.pps_start_ns } else { 0 }
+    if elapsed >= 500_000_000 {
+        let pps = state.pps_count * 1_000_000_000 / elapsed
+        state.pps_value = pps
+        state.pps_count = 0
+        state.pps_start_ns = now_ns
+    }
+    let s = StatsJson {
+        pixels_today: state.total_pixels,
+        networks_today: 1,
+        pixels_per_second: state.pps_value,
+        viewers: 1,
+    }
+    std.json.encode(s)
+}
+
+pub struct Player {
+    pub active: bool
+    pub loop_play: bool
+    pub name: str
+    pub plan: Plan
+    pub rate: u64
+    pub pacer: Pacer
+    pub due_ns: u64
+    pub frame_index: u64
+    pub next_pixel: u64
+    pub passes: u64
+}
+
+pub fn Player.new() -> Player {
+    Player {
+        active: false,
+        loop_play: false,
+        name: "",
+        plan: Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false },
+        rate: 0,
+        pacer: Pacer.new(0, 1, 0),
+        due_ns: 0,
+        frame_index: 0,
+        next_pixel: 0,
+        passes: 0,
+    }
+}
+
+pub fn Player.start(
+    mut p: Player,
+    move plan: Plan,
+    name: str,
+    loop_play: bool,
+    rate: u64,
+    burst: u64,
+    now_ns: u64,
+) -> () {
+    let duration = plan.duration_ms()
+    p.active = true
+    p.loop_play = loop_play && duration > 0
+    p.name = name.clone()
+    p.plan = plan
+    p.rate = rate
+    p.pacer = Pacer.new(rate, burst, now_ns)
+    p.due_ns = now_ns
+    p.frame_index = 0
+    p.next_pixel = 0
+    p.passes = 0
+}
+
+fn tick_player(mut p: Player, mut state: CanvasState, now_ns: u64) {
+    if !p.active {
+        return
+    }
+    let total = p.plan.frame_count()
+    if total == 0 {
+        p.active = false
+        return
+    }
+    let frame = p.plan.frame(p.frame_index)
+    if p.next_pixel == 0 && now_ns < p.due_ns {
+        return
+    }
+    let remaining = frame.count - p.next_pixel
+    let got = p.pacer.try_take(remaining, now_ns)
+    if got == 0 {
+        return
+    }
+    apply_plan_frame(mut state, p.plan.data.view_of(), frame, p.next_pixel, got)
+    p.next_pixel += got
+    if p.next_pixel >= frame.count {
+        p.due_ns += frame.delay_ms.to_u64() * 1_000_000
+        p.next_pixel = 0
+        p.frame_index += 1
+        if p.frame_index >= total {
+            p.passes += 1
+            if !p.loop_play {
+                p.active = false
+                return
+            }
+            p.frame_index = 0
+        }
+    }
+}
+
+fn status_json(p: Player) -> str {
+    if !p.active {
+        let s = StatusJson { playing: false, name: "", frame: 0, frames: 0, passes: 0, loop_play: false, rate: 0 }
+        return std.json.encode(s)
+    }
+    let total = p.plan.frame_count()
+    let shown = if total == 0 { 0 } else if p.frame_index < total { p.frame_index + 1 } else { total }
+    let s = StatusJson {
+        playing: true,
+        name: p.name.clone(),
+        frame: shown,
+        frames: total,
+        passes: p.passes,
+        loop_play: p.loop_play,
+        rate: p.rate,
+    }
+    std.json.encode(s)
+}
+
+fn is_safe_plan_name(name: str) -> bool {
+    if !name.ends_with(".pxpl") || name.len() < 6 {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 48 && c <= 57)
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 46
+            || c == 95
+            || c == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn plan_json_for_file(plans_dir: str, name: str, rate: u64, burst: u64) -> Option<PlanJson> needs { std.sys.Fs } {
+    let path = "${plans_dir}/$name"
+    let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    let result = try parse(move data)
+    let maybe = result.ok()
+    if maybe is .Some(plan) {
+        let s = summarize(plan, rate, burst, 90)
+        .Some(PlanJson {
+            name: name.clone(),
+            frames: s.frames,
+            duration_ms: s.duration_ms,
+            total_pixels: s.total_pixels,
+            first_frame_pixels: s.first_frame_pixels,
+            max_frame_pixels: s.max_frame_pixels,
+            avg_px_per_s: s.avg_px_per_s,
+            peak_frame_px_per_s: s.peak_frame_px_per_s,
+            bytes: s.bytes,
+            loop_play: s.loop_play,
+            budget_ok: s.budget_ok,
+            peak_over: s.peak_over,
+            avg_over: s.avg_over,
+            first_over_burst: s.first_over_burst,
+            peak_limit: s.peak_limit,
+        })
+    } else {
+        .None
+    }
+}
+
+fn plans_json(cfg: ServerConfig, state: CanvasState) -> str needs { std.sys.Fs } {
+    let items = Vec.with_capacity<PlanJson>(8)
+    let entries = std.sys.Fs.list(cfg.plans_dir) ?? Vec.new<std.sys.DirEntry>()
+    for entry in entries {
+        if is_safe_plan_name(entry.name) {
+            let maybe = plan_json_for_file(cfg.plans_dir, entry.name, cfg.rate, cfg.burst)
+            if maybe is .Some(item) {
+                items.push(item)
+            }
+        }
+    }
+    std.json.encode(PlansJson { plans: items })
+}
+
+fn owned_str(data: [u8], start: u64, end: u64) -> str {
+    let v = Vec.with_capacity<u8>(end - start)
+    for i in start..end {
+        v.push(data[i])
+    }
+    std.text.from_utf8(v) ?? ""
+}
+
+fn find_header_end(data: [u8]) -> Option<u64> {
+    if data.len() < 4 {
+        return .None
+    }
+    for i in 0..(data.len() - 3) {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return .Some(i + 4)
+        }
+    }
+    .None
+}
+
+fn find_crlf(data: [u8], from: u64) -> Option<u64> {
+    if data.len() < 2 || from + 1 >= data.len() {
+        return .None
+    }
+    for i in from..(data.len() - 1) {
+        if data[i] == 13 && data[i + 1] == 10 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub struct Request {
+    pub is_get: bool
+    pub is_post: bool
+    pub path: str
+    pub query: str
+    pub body: Vec<u8>
+}
+
+fn read_request(fd: std.os.Fd) -> Option<Request> needs { std.os.Libc } fails { std.os.Errno } {
+    let buf = std.bytes.Bytes.with_capacity(2048)
+    let chunk: [u8; 4096] = [0; 4096]
+    let head_end: u64 = 0
+    let have = false
+    while !have {
+        let n = std.os.recv(fd, mut chunk)?
+        if n == 0 {
+            return .None
+        }
+        for i in 0..n {
+            buf.push_byte(chunk[i])
+        }
+        let maybe = find_header_end(buf.view_of())
+        if maybe is .Some(v) {
+            head_end = v
+            have = true
+        }
+        if !have && buf.len() > 65536 {
+            return .None
+        }
+    }
+    let data = buf.view_of()
+    let maybe_line = find_crlf(data, 0)
+    if maybe_line is .None {
+        return .None
+    }
+    let line_end = maybe_line ?? 0
+    if line_end < 4 {
+        return .None
+    }
+    let is_get = data[0] == 71 && data[1] == 69 && data[2] == 84 && data[3] == 32
+    let is_post = data[0] == 80 && data[1] == 79 && data[2] == 83 && data[3] == 84
+    if !is_get && !is_post {
+        return .None
+    }
+    let s1: u64 = 0
+    let s2: u64 = 0
+    for i in 0..line_end {
+        if data[i] == 32 {
+            if s1 == 0 {
+                s1 = i
+            } else if s2 == 0 {
+                s2 = i
+            }
+        }
+    }
+    if s1 == 0 || s2 <= s1 {
+        return .None
+    }
+    let target_start = s1 + 1
+    let target_end = s2
+    let qpos: u64 = 0
+    let has_q = false
+    for i in target_start..target_end {
+        if data[i] == 63 && !has_q {
+            qpos = i
+            has_q = true
+        }
+    }
+    let path = if has_q {
+        owned_str(data, target_start, qpos)
+    } else {
+        owned_str(data, target_start, target_end)
+    }
+    let query = if has_q {
+        owned_str(data, qpos + 1, target_end)
+    } else {
+        ""
+    }
+    let head_vec = Vec.with_capacity<u8>(head_end)
+    for i in 0..head_end {
+        head_vec.push(data[i])
+    }
+    let head_str = std.text.from_utf8(head_vec) ?? ""
+    let cl: u64 = 0
+    let head_lines = head_str.lines()
+    for line in head_lines {
+        if line.starts_with("Content-Length:") {
+            let tail = line[15..].trim()
+            cl = std.num.parse_u64(tail) ?? 0
+            if cl > 67_108_864 {
+                return .None
+            }
+        }
+    }
+    let body = Vec.with_capacity<u8>(cl)
+    let have_body = buf.len() - head_end
+    let take = if have_body < cl { have_body } else { cl }
+    for i in 0..take {
+        body.push(data[head_end + i])
+    }
+    while body.len() < cl {
+        let n = std.os.recv(fd, mut chunk)?
+        if n == 0 {
+            break
+        }
+        for i in 0..n {
+            if body.len() < cl {
+                body.push(chunk[i])
+            }
+        }
+    }
+    .Some(Request { is_get: is_get, is_post: is_post, path: path, query: query, body: body })
+}
+
+fn query_get(query: str, key: str) -> Option<str> {
+    let n = query.len()
+    if n == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < n {
+        let start = i
+        while i < n && query.byte(i) != 38 {
+            i += 1
+        }
+        let end = i
+        let klen = key.len()
+        if end >= start + klen + 1 {
+            let matched = true
+            for j in 0..klen {
+                if query.byte(start + j) != key.byte(j) {
+                    matched = false
+                }
+            }
+            if matched && query.byte(start + klen) == 61 {
+                let vstart = start + klen + 1
+                let v = Vec.with_capacity<u8>(end - vstart)
+                for j in vstart..end {
+                    v.push(query.byte(j))
+                }
+                return .Some(std.text.from_utf8(v) ?? "")
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn query_u64(query: str, key: str, fallback: u64) -> u64 {
+    let maybe = query_get(query, key)
+    if maybe is .Some(v) {
+        std.num.parse_u64(v) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+fn status_text(code: u16) -> str {
+    if code == 200 {
+        "OK"
+    } else if code == 400 {
+        "Bad Request"
+    } else if code == 404 {
+        "Not Found"
+    } else if code == 405 {
+        "Method Not Allowed"
+    } else if code == 500 {
+        "Internal Server Error"
+    } else {
+        "OK"
+    }
+}
+
+fn send_response(fd: std.os.Fd, status: u16, ctype: str, body: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let head = std.bytes.Bytes.with_capacity(192)
+    head.push_str("HTTP/1.1 ")
+    head.push_u64(status.to_u64())
+    head.push_str(" ")
+    head.push_str(status_text(status))
+    head.push_str("\r\nContent-Type: ")
+    head.push_str(ctype)
+    head.push_str("\r\nContent-Length: ")
+    head.push_u64(body.len())
+    head.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    std.os.send_all(fd, head.view_of())?
+    if body.len() > 0 {
+        std.os.send_all(fd, body)?
+    }
+}
+
+fn send_json(fd: std.os.Fd, status: u16, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let payload = std.bytes.of_str(text)
+    send_response(fd, status, "application/json; charset=utf-8", payload.view_of())?
+}
+
+fn serve_static(fd: std.os.Fd, web_dir: str, name: str) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let path = "${web_dir}/$name"
+    let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    if data.len() == 0 {
+        send_json(fd, 404, "{\"error\":\"not found\"}")?
+        return
+    }
+    let ctype = if name.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if name.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if name.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+    send_response(fd, 200, ctype, data.view_of())?
+}
+
+fn handle_conn(
+    fd: std.os.Fd,
+    cfg: ServerConfig,
+    mut state: CanvasState,
+    mut player: Player,
+    now_ns: u64,
+) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let maybe_req = read_request(fd)?
+    let .Some(req) = maybe_req else { return }
+    if req.is_post {
+        if req.path == "/api/plan" {
+            let maybe_name = query_get(req.query, "name")
+            if maybe_name is .None {
+                send_json(fd, 400, "{\"error\":\"missing name\"}")?
+                return
+            }
+            let name = maybe_name ?? ""
+            if !is_safe_plan_name(name) {
+                send_json(fd, 400, "{\"error\":\"bad plan name\"}")?
+                return
+            }
+            let result = try parse(req.body.clone())
+            let maybe_plan = result.ok()
+            if maybe_plan is .None {
+                send_json(fd, 400, "{\"error\":\"invalid plan\"}")?
+                return
+            }
+            let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
+            let s = summarize(plan, cfg.rate, cfg.burst, 90)
+            let path = "${cfg.plans_dir}/$name"
+            std.sys.Fs.write(path, req.body)?
+            let pj = PlanJson {
+                name: name.clone(),
+                frames: s.frames,
+                duration_ms: s.duration_ms,
+                total_pixels: s.total_pixels,
+                first_frame_pixels: s.first_frame_pixels,
+                max_frame_pixels: s.max_frame_pixels,
+                avg_px_per_s: s.avg_px_per_s,
+                peak_frame_px_per_s: s.peak_frame_px_per_s,
+                bytes: s.bytes,
+                loop_play: s.loop_play,
+                budget_ok: s.budget_ok,
+                peak_over: s.peak_over,
+                avg_over: s.avg_over,
+                first_over_burst: s.first_over_burst,
+                peak_limit: s.peak_limit,
+            }
+            send_json(fd, 200, std.json.encode(pj))?
+            return
+        }
+        if req.path == "/api/play" {
+            let maybe_name = query_get(req.query, "name")
+            if maybe_name is .None {
+                send_json(fd, 400, "{\"error\":\"missing name\"}")?
+                return
+            }
+            let name = maybe_name ?? ""
+            if !is_safe_plan_name(name) {
+                send_json(fd, 400, "{\"error\":\"bad plan name\"}")?
+                return
+            }
+            let path = "${cfg.plans_dir}/$name"
+            let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+            let result = try parse(move data)
+            let maybe_plan = result.ok()
+            if maybe_plan is .None {
+                send_json(fd, 404, "{\"error\":\"plan not found or invalid\"}")?
+                return
+            }
+            let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
+            let loop_default = plan.loop_play
+            let maybe_loop = query_get(req.query, "loop")
+            let loop_play = if maybe_loop is .Some(v) {
+                let lv = maybe_loop ?? "0"
+                lv == "1" || lv == "true"
+            } else {
+                loop_default
+            }
+            let rate = query_u64(req.query, "rate", cfg.rate)
+            let burst = cfg.burst
+            player.start(move plan, name, loop_play, rate, burst, now_ns)
+            let resp = PlayJson { ok: true, name: name.clone(), loop_play: loop_play, rate: rate }
+            send_json(fd, 200, std.json.encode(resp))?
+            return
+        }
+        if req.path == "/api/stop" {
+            player.active = false
+            send_json(fd, 200, std.json.encode(OkJson { ok: true }))?
+            return
+        }
+        if req.path == "/api/reset" {
+            player.active = false
+            reset_state(mut state)
+            send_json(fd, 200, std.json.encode(OkJson { ok: true }))?
+            return
+        }
+        if req.path == "/api/ingest" {
+            let applied = apply_records7(mut state, req.body.view_of())
+            send_json(fd, 200, std.json.encode(IngestJson { applied: applied }))?
+            return
+        }
+        send_json(fd, 404, "{\"error\":\"not found\"}")?
+        return
+    }
+    if req.path == "/" || req.path == "/index.html" {
+        serve_static(fd, cfg.web_dir, "index.html")?
+        return
+    }
+    if req.path == "/app.js" {
+        serve_static(fd, cfg.web_dir, "app.js")?
+        return
+    }
+    if req.path == "/style.css" {
+        serve_static(fd, cfg.web_dir, "style.css")?
+        return
+    }
+    if req.path == "/api/config" {
+        let udp = "127.0.0.1:${cfg.udp_port}"
+        let c = ConfigJson {
+            width: cfg.width,
+            height: cfg.height,
+            rate: cfg.rate,
+            burst: cfg.burst,
+            global_rate: 700000,
+            background: cfg.bg_hex.clone(),
+            prefix: "2001:678:ed0:1225::/64",
+            fade_seconds: 0,
+            frozen: false,
+            demo: true,
+            http_ping: false,
+            udp_ingest: udp,
+        }
+        send_json(fd, 200, std.json.encode(c))?
+        return
+    }
+    if req.path == "/api/canvas.rgb" {
+        let snap = snapshot_rgb(state)
+        send_response(fd, 200, "application/octet-stream", snap.view_of())?
+        return
+    }
+    if req.path == "/api/diffs" {
+        let since = query_u64(req.query, "since", 0)
+        let body = diffs_frame(state, since)
+        send_response(fd, 200, "application/octet-stream", body.view_of())?
+        return
+    }
+    if req.path == "/api/stats" {
+        send_json(fd, 200, stats_json(mut state, now_ns))?
+        return
+    }
+    if req.path == "/api/plans" {
+        send_json(fd, 200, plans_json(cfg, state))?
+        return
+    }
+    if req.path == "/api/status" {
+        send_json(fd, 200, status_json(player))?
+        return
+    }
+    send_json(fd, 404, "{\"error\":\"not found\"}")?
+}
+
+fn drain_udp(mut state: CanvasState, fd: std.os.Fd) needs { std.os.Libc } {
+    let buf: [u8; 65535] = [0; 65535]
+    while true {
+        let result = try std.os.recv_from_slice(fd, mut buf)
+        let maybe = result.ok()
+        if maybe is .Some(info) {
+            let n = info.len
+            apply_records7(mut state, buf[0..n])
+        } else {
+            break
+        }
+    }
+}
+
+pub fn run_server(cfg: ServerConfig) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let exists = std.sys.Fs.exists(cfg.plans_dir) ?? false
+    if !exists {
+        let _created = std.sys.Fs.create_dir(cfg.plans_dir) ?? ()
+    }
+    let listener = std.os.tcp_listen(0x7f000001, cfg.port, 64)?
+    defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener)?
+    let udp_raw = std.os.socket_of(std.os.SOCK_DGRAM)?
+    let udp_fd = std.os.from_raw(udp_raw)
+    defer std.os.close_quiet(move udp_fd)
+    let udp_sa = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, cfg.udp_port)
+    std.os.bind(udp_fd, udp_sa)?
+    std.os.set_nonblocking(udp_fd)?
+    let state = CanvasState.new(cfg.width, cfg.height, cfg.bg_r, cfg.bg_g, cfg.bg_b)
+    state.pps_start_ns = std.sys.Clock.now()
+    let player = Player.new()
+    let plans = cfg.plans_dir.clone()
+    std.sys.Stdio.eprintln("Pixelpings Lab: http://127.0.0.1:${cfg.port}/")
+    std.sys.Stdio.eprintln("  canvas ${cfg.width}x${cfg.height}, rate ${cfg.rate} px/s, burst ${cfg.burst}")
+    std.sys.Stdio.eprintln("  UDP ingest: 127.0.0.1:${cfg.udp_port}")
+    std.sys.Stdio.eprintln("  plans dir: $plans")
+    std.sys.Stdio.eprintln("Ctrl-C to stop.")
+    let last_flush = std.sys.Clock.now()
+    while true {
+        let now = std.sys.Clock.now()
+        drain_udp(mut state, udp_fd)
+        loop {
+            let client = try { std.os.accept_nonblocking(listener)? } catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN {
+                        break
+                    } else {
+                        fail std.os.Errno { code: code }
+                    }
+                },
+            }
+            let client_raw = client.borrow().raw_fd()
+            let _ = std.os.fcntl_nonblocking(client_raw, false) ?? ()
+            let _handled = try { handle_conn(client, cfg, mut state, mut player, now)? } catch {
+                std.os.Errno { code } => {
+                    std.sys.Stdio.eprintln("pplab: connection error (errno $code)")
+                },
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("pplab: connection IO error")
+                },
+            }
+            std.os.close_quiet(move client)
+        }
+        tick_player(mut player, mut state, std.sys.Clock.now())
+        let now2 = std.sys.Clock.now()
+        if now2 >= last_flush + 40_000_000 {
+            flush(mut state)
+            last_flush = now2
+        }
+        std.sys.Clock.sleep(std.time.nanos(2_000_000))
+    }
+    0
+}
