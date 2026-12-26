@@ -2,163 +2,868 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pixelpings Lab</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1026">
+<title>Pixelpings Lab · 40C3</title>
 <style>
-:root{--bg:#0b1026;--panel:#121936;--panel2:#182145;--line:#2a355f;--text:#e8ecf8;--muted:#93a0c4;--green:#75b54b;--pink:#dc0067;--amber:#ffcc00}
-*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.4 ui-monospace,Menlo,monospace;overflow:hidden}
-body{display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:16px;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
-.brand{font-weight:700;letter-spacing:.08em}.brand span{color:var(--green)}
-.conn{margin-left:auto;color:var(--amber)}.conn.live{color:var(--green)}
-main{flex:1;display:flex;min-height:0}
-#stage{flex:1;position:relative;overflow:hidden;background:#050816;cursor:grab}
+:root{
+  --bg:#070b18; --bg2:#0b1026; --panel:#0f1633; --panel2:#131c40; --line:#26325f;
+  --line2:#33427a; --text:#e8edfb; --muted:#8e9bc2; --dim:#5b6894;
+  --green:#75b54b; --green2:#92d466; --pink:#dc0067; --amber:#ffcc00; --cyan:#58c4dd;
+  --danger:#ff5d7a;
+  --radius:10px; --mono: ui-monospace, "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 var(--mono);-webkit-text-size-adjust:100%}
+body{
+  min-height:100svh;display:flex;flex-direction:column;
+  background-image:
+    radial-gradient(1200px 600px at 15% -10%, rgba(117,181,75,.10), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(220,0,103,.08), transparent 55%),
+    linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size:auto,auto,32px 32px,32px 32px;
+}
+::selection{background:var(--green);color:#06120a}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--green2)}
+
+/* ---------------------------------------------------------------- header */
+header{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  padding-top:max(10px, env(safe-area-inset-top));
+  background:rgba(7,11,24,.88);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);box-shadow:0 1px 0 rgba(117,181,75,.25) inset;
+}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;letter-spacing:.08em;white-space:nowrap}
+.brand .mark{display:inline-grid;grid-template-columns:repeat(2,6px);gap:2px}
+.brand .mark i{width:6px;height:6px;background:var(--green);display:block}
+.brand .mark i:nth-child(2){background:var(--pink)}
+.brand .mark i:nth-child(3){background:var(--amber)}
+.brand span.sub{color:var(--muted);font-weight:500;letter-spacing:.04em;font-size:11px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border:1px solid var(--line);
+  border-radius:999px;font-size:11px;color:var(--muted);background:var(--panel);white-space:nowrap;
+}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--amber);display:inline-block}
+.pill.live .dot{background:var(--green);box-shadow:0 0 8px var(--green)}
+.pill.offline .dot{background:var(--danger)}
+.pill.task{border-color:var(--green);color:var(--green2)}
+.pill.maint{border-color:var(--cyan);color:var(--cyan)}
+.pill.idle{color:var(--muted)}
+.head-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media (max-width:560px){
+  header{gap:6px 8px;padding-top:max(8px, env(safe-area-inset-top));padding-bottom:8px}
+  .brand .sub{display:none}
+  .head-right{gap:6px}
+  .pill{padding:2px 7px;font-size:10px}
+}
+
+/* ------------------------------------------------------------------ main */
+main{
+  flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 408px;
+  gap:12px;padding:12px max(12px, env(safe-area-inset-left)) 12px max(12px, env(safe-area-inset-right));
+  padding-bottom:max(12px, env(safe-area-inset-bottom));
+}
+@media (max-width:1080px){
+  main{grid-template-columns:1fr;min-height:auto}
+}
+
+/* ----------------------------------------------------------------- stage */
+#stage{
+  position:relative;min-height:420px;height:calc(100svh - 118px);
+  background:#040712;border:1px solid var(--line);border-radius:var(--radius);
+  overflow:hidden;box-shadow:0 0 0 1px rgba(117,181,75,.08) inset, 0 18px 50px rgba(0,0,0,.35);
+  touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;
+}
 #stage.dragging{cursor:grabbing}
-#canvas{position:absolute;left:0;top:0;transform-origin:0 0;image-rendering:pixelated;background:#0b1026}
-aside{width:340px;flex:0 0 340px;border-left:1px solid var(--line);background:var(--panel);padding:14px;overflow:auto;display:flex;flex-direction:column;gap:16px}
-h2{font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted);margin:0 0 8px}
-.row{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
-input[type=number]{width:96px;background:var(--bg);color:var(--text);border:1px solid var(--line);padding:4px 6px;font:inherit}
-input[type=file]{width:100%;color:var(--muted);font:inherit}
-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);padding:5px 10px;font:inherit;border-radius:4px;cursor:pointer}
-button:hover{border-color:var(--green);color:var(--green)}
-.plan{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center;margin-bottom:8px}
-.plan.playing{border-color:var(--green)}
-.plan-name{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.plan-meta{grid-column:1/-1;color:var(--muted);font-size:11px}
-.badge{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--line)}
-.badge.ok{color:var(--green);border-color:var(--green)}.badge.bad{color:var(--pink);border-color:var(--pink)}
-pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:auto;margin:0 0 8px}
-code{color:var(--amber)}.muted{color:var(--muted)}.empty{color:var(--muted)}
+@media (max-width:1080px){
+  #stage{height:min(58svh, 620px);min-height:300px}
+}
+@media (max-width:640px){
+  #stage{height:min(52svh, 480px);min-height:260px;border-radius:8px}
+}
+#canvas{position:absolute;left:0;top:0;transform-origin:0 0;image-rendering:pixelated;background:#0b1026;will-change:transform}
+.stage-top{position:absolute;left:10px;top:10px;display:flex;gap:6px;z-index:3;pointer-events:none;flex-wrap:wrap}
+.stage-bottom{position:absolute;right:10px;bottom:10px;display:flex;gap:6px;z-index:4}
+.stage-hint{position:absolute;left:10px;bottom:10px;z-index:3;font-size:10px;color:var(--dim);pointer-events:none;letter-spacing:.02em}
+@media (max-width:640px){ .stage-hint{display:none} }
+.zoom-btn{
+  width:38px;height:38px;display:grid;place-items:center;border-radius:8px;border:1px solid var(--line2);
+  background:rgba(11,16,38,.85);color:var(--text);font-size:16px;backdrop-filter:blur(4px);
+}
+.zoom-btn:hover{border-color:var(--green);color:var(--green2)}
+.zoom-btn.wide{width:auto;padding:0 10px;font-size:11px;letter-spacing:.06em}
+
+/* ----------------------------------------------------------------- cards */
+aside{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px;padding-right:2px}
+@media (max-width:1080px){
+  aside{overflow:visible;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  aside .card.span2{grid-column:1 / -1}
+}
+@media (max-width:720px){
+  aside{grid-template-columns:1fr;gap:10px}
+  aside .card.span2{grid-column:auto}
+}
+.card{
+  background:linear-gradient(180deg, rgba(19,28,64,.92), rgba(15,22,51,.92));
+  border:1px solid var(--line);border-radius:var(--radius);padding:12px;
+  box-shadow:0 10px 28px rgba(0,0,0,.22);
+}
+.card h2{
+  display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:11px;font-weight:700;
+  letter-spacing:.16em;text-transform:uppercase;color:var(--muted);
+}
+.card h2::before{content:"";width:8px;height:8px;background:var(--green);display:inline-block;box-shadow:8px 0 0 var(--pink)}
+.card h2 .grow{flex:1}
+.card h2 .tiny{letter-spacing:.02em;text-transform:none;font-weight:500;color:var(--dim);font-size:10px}
+.muted{color:var(--muted)}
+.dim{color:var(--dim)}
+.small{font-size:11px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.row.between{justify-content:space-between}
+.stack{display:flex;flex-direction:column;gap:8px}
+hr.sep{border:0;border-top:1px dashed var(--line);margin:10px 0}
+
+/* buttons & fields */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:6px 11px;
+  border:1px solid var(--line2);border-radius:7px;background:var(--panel2);color:var(--text);
+  font-size:12px;letter-spacing:.02em;transition:border-color .15s,color .15s,background .15s;
+}
+.btn:hover{border-color:var(--green);color:var(--green2)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{border-color:var(--green);color:#07110a;background:linear-gradient(180deg,var(--green2),var(--green));font-weight:700}
+.btn.primary:hover{filter:brightness(1.08);color:#07110a}
+.btn.pink{border-color:var(--pink);color:var(--pink)}
+.btn.pink:hover{color:#fff;background:var(--pink)}
+.btn.cyan{border-color:var(--cyan);color:var(--cyan)}
+.btn.ghost{background:transparent}
+.btn.danger{border-color:var(--danger);color:var(--danger);background:transparent}
+.btn.sm{min-height:30px;padding:4px 8px;font-size:11px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.icon{width:32px;min-height:32px;padding:0;font-size:15px;line-height:1}
+label.field{display:flex;flex-direction:column;gap:4px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);min-width:0}
+input[type=text],input[type=number],select{
+  width:100%;min-height:34px;padding:6px 8px;background:#080d20;border:1px solid var(--line);border-radius:6px;
+  color:var(--text);font-size:12px;outline:none;
+}
+input:focus,select:focus{border-color:var(--green);box-shadow:0 0 0 2px rgba(117,181,75,.15)}
+input[type=number]{ -moz-appearance:textfield }
+input[type=file]{
+  width:100%;padding:8px;border:1px dashed var(--line2);border-radius:7px;background:#080d20;color:var(--muted);font-size:11px;
+}
+input[type=file]::file-selector-button{
+  margin-right:8px;padding:4px 8px;border:1px solid var(--line2);border-radius:5px;background:var(--panel2);color:var(--text);font:inherit;cursor:pointer;
+}
+.check{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:11px;min-height:34px;white-space:nowrap}
+.check input{accent-color:var(--green);width:16px;height:16px}
+.form-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.form-grid .w2{grid-column:span 2}
+.form-grid .w4{grid-column:1 / -1}
+@media (max-width:1350px){ .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))} .form-grid .w2{grid-column:span 1} }
+.accent-line{border-left:2px solid var(--green);padding-left:9px}
+.mono-badge{
+  display:inline-block;padding:0 5px;border:1px solid var(--line2);border-radius:4px;font-size:10px;color:var(--muted);
+}
+
+/* --------------------------------------------------------------- monitor */
+.mode{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:8px;
+  border:1px solid var(--line);background:#080d20;
+}
+.mode .name{font-weight:800;letter-spacing:.12em;font-size:12px}
+.mode .sub{font-size:10px;color:var(--muted);margin-top:1px}
+.mode.task{border-color:var(--green);box-shadow:0 0 0 1px rgba(117,181,75,.25) inset}
+.mode.task .name{color:var(--green2)}
+.mode.maintenance{border-color:var(--cyan)}
+.mode.maintenance .name{color:var(--cyan)}
+.mode.idle .name{color:var(--muted)}
+.mode.queued{border-color:var(--amber)}
+.mode.queued .name{color:var(--amber)}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.metric{border:1px solid var(--line);border-radius:8px;padding:7px 8px;background:#080d20;min-width:0}
+.metric b{display:block;font-size:15px;color:var(--green2);font-weight:800;overflow:hidden;text-overflow:ellipsis}
+.metric span{font-size:10px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.bar{height:7px;border-radius:99px;background:#050914;border:1px solid var(--line);overflow:hidden;margin-top:5px}
+.bar > i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--green),var(--green2));transition:width .25s}
+.bar.pink > i{background:linear-gradient(90deg,var(--pink),#ff7fb4)}
+.bar.cyan > i{background:linear-gradient(90deg,#2f7f97,var(--cyan))}
+.kv{display:flex;justify-content:space-between;gap:8px;font-size:11px;margin-top:6px}
+.kv span:first-child{color:var(--muted)}
+.kv span:last-child{color:var(--text);text-align:right;word-break:break-all}
+.queue{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.chip{font-size:10px;padding:2px 6px;border:1px solid var(--line2);border-radius:999px;color:var(--muted);background:#080d20}
+.chip.green{border-color:var(--green);color:var(--green2)}
+.target-box{
+  margin-top:8px;border:1px solid var(--line);border-radius:8px;background:#050914;
+  min-height:120px;display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;
+}
+.target-box img{display:block;max-width:100%;max-height:220px;width:auto;height:auto;image-rendering:pixelated}
+.target-box .empty{color:var(--dim);font-size:11px;padding:18px 10px;text-align:center}
+.target-cap{position:absolute;left:8px;top:8px;font-size:9px;letter-spacing:.14em;color:var(--dim);background:rgba(5,9,20,.7);padding:1px 5px;border-radius:4px}
+
+/* ----------------------------------------------------------------- plans */
+#plans{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto;padding-right:2px}
+@media (max-width:1080px){ #plans{max-height:340px} }
+.plan{
+  display:grid;grid-template-columns:56px minmax(0,1fr);gap:9px;align-items:start;
+  border:1px solid var(--line);border-radius:9px;background:#080d20;padding:8px;
+  transition:border-color .15s, background .15s;
+}
+.plan:hover{border-color:var(--line2)}
+.plan.active{border-color:var(--green);box-shadow:0 0 0 1px rgba(117,181,75,.22) inset}
+.plan.maint{border-color:var(--cyan);box-shadow:0 0 0 1px rgba(88,196,221,.18) inset}
+.plan .thumb{
+  width:56px;height:56px;border-radius:6px;border:1px solid var(--line);background:#050914;
+  display:grid;place-items:center;overflow:hidden;
+}
+.plan .thumb img{max-width:100%;max-height:100%;width:auto;height:auto;image-rendering:pixelated}
+.plan .thumb .ph{font-size:9px;color:var(--dim)}
+.plan-main{min-width:0;display:flex;flex-direction:column;gap:4px}
+.plan-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.plan-name{font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.plan-meta{font-size:10px;color:var(--muted);line-height:1.45}
+.plan-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:3px}
+.badge{font-size:9px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.badge.ok{color:var(--green2);border-color:var(--green)}
+.badge.bad{color:var(--danger);border-color:var(--danger)}
+.badge.warn{color:var(--amber);border-color:var(--amber)}
+.empty{color:var(--dim);font-size:11px;line-height:1.6}
+.hint-pre{
+  margin:0;padding:9px;border:1px solid var(--line);border-radius:7px;background:#080d20;
+  color:var(--muted);font-size:10px;overflow:auto;line-height:1.5;
+}
+.hint-pre b{color:var(--green2)}
+details summary{cursor:pointer;color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+details summary:hover{color:var(--green2)}
+details[open] summary{margin-bottom:8px}
+.toast{
+  position:fixed;left:50%;bottom:max(16px, env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);
+  background:#0d1430;border:1px solid var(--green);color:var(--text);padding:8px 14px;border-radius:8px;
+  font-size:12px;z-index:50;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:90vw;text-align:center;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.bad{border-color:var(--danger);color:#ffd4dc}
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">PIXELPINGS <span>LAB</span></div>
-  <div class="muted" id="dims"></div>
-  <div id="conn" class="conn">connecting…</div>
+  <div class="brand"><span class="mark"><i></i><i></i><i></i><i></i></span> PIXELPINGS <span class="sub">LAB · 40C3</span></div>
+  <span class="pill" id="dims">…</span>
+  <div class="head-right">
+    <span class="pill" id="mode-pill"><span class="dot"></span><span id="mode-pill-text">connecting</span></span>
+    <span class="pill" id="conn"><span class="dot"></span><span id="conn-text">connecting…</span></span>
+  </div>
 </header>
+
 <main>
-  <section id="stage"><canvas id="canvas" width="2560" height="1440"></canvas></section>
+  <section id="stage" aria-label="Live canvas">
+    <canvas id="canvas" width="2560" height="1440"></canvas>
+    <div class="stage-top">
+      <span class="pill" id="stage-target" style="display:none">targeting</span>
+    </div>
+    <div class="stage-hint">scroll / pinch to zoom · drag to pan · double-click to fit</div>
+    <div class="stage-bottom">
+      <button class="zoom-btn" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+      <button class="zoom-btn" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+      <button class="zoom-btn wide" id="zoom-fit" title="Fit canvas">FIT</button>
+    </div>
+  </section>
+
   <aside>
-    <section>
-      <h2>Plans</h2>
-      <div class="row"><label>rate <input id="rate" type="number" min="0" step="1000" value="48000"></label><label><input id="loop" type="checkbox" checked> loop</label></div>
-      <div class="row"><input type="file" id="upload" accept=".pxpl"></div>
-      <div id="plans"></div>
-      <div class="row"><button id="stop">Stop</button><button id="reset">Reset</button></div>
+    <!-- Monitor ------------------------------------------------------- -->
+    <section class="card span2" id="monitor">
+      <h2>Task Monitor <span class="grow"></span><span class="tiny" id="pixels-today">0 px today</span></h2>
+      <div class="mode idle" id="mode-box">
+        <div>
+          <div class="name" id="mode-name">IDLE</div>
+          <div class="sub" id="mode-sub">no active task</div>
+        </div>
+        <div class="row">
+          <button class="btn sm pink" id="stop-btn" title="Stop current task and clear queue">STOP</button>
+        </div>
+      </div>
+      <div class="metrics">
+        <div class="metric"><b id="metric-progress">—</b><span>Progress</span></div>
+        <div class="metric"><b id="metric-matched">—</b><span>Target matched</span></div>
+        <div class="metric"><b id="metric-queue">0</b><span>Queued</span></div>
+      </div>
+      <div class="bar cyan" id="task-bar-wrap" style="display:none"><i id="task-bar"></i></div>
+      <div class="bar" id="target-bar-wrap"><i id="target-bar"></i></div>
+      <div class="kv"><span id="task-label">Task</span><span id="task-value">—</span></div>
+      <div class="kv"><span>Target</span><span id="target-value">—</span></div>
+      <div class="queue" id="queue-chips"></div>
+      <div class="target-box" id="target-box">
+        <span class="target-cap">TARGET</span>
+        <span class="empty" id="target-empty">active task / maintenance target preview appears here</span>
+        <img id="target-img" alt="Target preview" style="display:none">
+      </div>
     </section>
-    <section>
-      <h2>Make a plan</h2>
-      <pre><code>./bin/pplab plan art.gif \
-  --x 1000 --y 600 --width 320 \
-  -o plans/art.pxpl</code></pre>
-      <p class="muted">Play in browser, or stream from Blood:<br><code>./bin/pplab send plans/art.pxpl --udp 127.0.0.1:9999 --loop</code></p>
-      <p class="muted">UDP ingest: <code>127.0.0.1:9999</code><br>Keep a region with zero HTTP:<br><code>./bin/pplab keep plans/art.pxpl --icmp6 --interval 30 --region x,y,w,h</code></p>
+
+    <!-- Create / edit ------------------------------------------------- -->
+    <section class="card span2" id="create-card">
+      <h2>Create / Edit Plan <span class="grow"></span><span class="tiny">image · gif · video · pxpl</span></h2>
+      <form id="upload-form" class="stack" autocomplete="off">
+        <div class="form-grid">
+          <label class="field w2">File (png / jpg / gif / webm / mp4 / pxpl)
+            <input type="file" id="file" accept=".png,.jpg,.jpeg,.gif,.webp,.mp4,.webm,.mov,.mkv,.avi,.m4v,.pxpl" required>
+          </label>
+          <label class="field w2">Plan name
+            <input type="text" id="up-name" placeholder="auto from file" pattern="[A-Za-z0-9._-]+">
+          </label>
+          <label class="field">X<input type="number" id="up-x" value="0" min="0" max="2559"></label>
+          <label class="field">Y<input type="number" id="up-y" value="0" min="0" max="1439"></label>
+          <label class="field">Width<input type="number" id="up-w" value="0" min="0" placeholder="auto"></label>
+          <label class="field">Height<input type="number" id="up-h" value="0" min="0" placeholder="auto"></label>
+          <label class="field">FPS (video)<input type="number" id="up-fps" value="10" min="1" max="60"></label>
+          <label class="field">Budget / frame<input type="number" id="up-budget" value="0" min="0" placeholder="0 = all"></label>
+          <label class="field">Loop
+            <select id="up-loop">
+              <option value="">auto</option>
+              <option value="1">loop</option>
+              <option value="0">once</option>
+            </select>
+          </label>
+          <label class="field">Mono
+            <span class="row" style="flex-wrap:nowrap">
+              <span class="check"><input type="checkbox" id="up-mono-on"> mono</span>
+              <input type="number" id="up-mono" value="128" min="1" max="255" aria-label="Mono threshold">
+            </span>
+          </label>
+        </div>
+        <div class="row between">
+          <span class="small dim" id="upload-hint">PNG/GIF：直接轉成計畫。影片：伺服器用 ffmpeg 抽幀。透明像素 alpha=0 會略過、半透明與底色混合。</span>
+          <button class="btn primary" id="upload-btn" type="submit">GENERATE PLAN</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Plans --------------------------------------------------------- -->
+    <section class="card span2" id="plans-card">
+      <h2>Plans <span class="grow"></span>
+        <span class="tiny">rate</span>
+        <input type="number" id="rate" value="48000" min="0" step="1000" style="width:86px;min-height:26px;padding:2px 6px;font-size:10px" aria-label="Rate px/s">
+        <button class="btn sm ghost" id="refresh-plans" title="Reload plans">↻</button>
+      </h2>
+      <div id="plans"><p class="empty">loading…</p></div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn sm ghost" id="reset-btn">RESET CANVAS</button>
+        <span class="small dim">Reset stops tasks & clears maintenance too.</span>
+      </div>
+    </section>
+
+    <section class="card span2">
+      <details>
+        <summary>CLI &amp; tips</summary>
+        <pre class="hint-pre"># create plan locally
+./bin/pplab plan art.gif --x 1000 --y 600 --width 320 -o plans/art.pxpl
+
+# run / queue via CLI or API; run server in background on all interfaces
+./bin/pplab serve --all --port 8000 &
+./bin/pplab send plans/art.pxpl --icmp6 --rate 45000 --loop
+./bin/pplab keep plans/art.pxpl --icmp6 --interval 30 --region 1000,600,320,240
+
+# API: POST /api/play?name=art.pxpl&amp;passes=1&amp;rate=48000
+#      POST /api/upload?name=art.png&amp;x=..&amp;y=..&amp;width=..&amp;loop=1
+#      POST /api/maintain?name=art.pxpl   ← maintenance target (repair loop)
+#      GET  /api/status | /api/preview?name=art.pxpl | /api/plans
+</pre>
+      </details>
     </section>
   </aside>
 </main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
 <script>
-(async function(){
+(function(){
   'use strict';
-  const $=id=>document.getElementById(id);
-  const cfg=await (await fetch('/api/config',{cache:'no-store'})).json();
-  const W=cfg.width,H=cfg.height;
-  const canvas=$('canvas'); canvas.width=W; canvas.height=H;
-  const stage=$('stage');
-  const ctx=canvas.getContext('2d',{alpha:false});
-  $('dims').textContent=`${W} × ${H} @ ${cfg.rate} px/s`;
-  let img=ctx.createImageData(W,H);
-  { const d=img.data; for(let i=0;i<d.length;i+=4){d[i]=11;d[i+1]=16;d[i+2]=38;d[i+3]=255;} ctx.putImageData(img,0,0); }
-  let dirty=false;
-  (function tick(){ if(dirty){dirty=false;ctx.putImageData(img,0,0);} requestAnimationFrame(tick); })();
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    W: 2560, H: 1440, since: 0, busy: false, img: null, ctx: null, canvas: null,
+    view: { s: 1, ox: 0, oy: 0 }, pointers: new Map(), pinch: null, drag: null,
+    plans: [], status: null, targetSrc: '', activeTask: '', maintTarget: '',
+  };
 
-  // fit + wheel zoom + drag
-  const view={s:1,ox:0,oy:0};
-  function size(){return {w:stage.clientWidth,h:stage.clientHeight};}
-  function clamp(){const {w,h}=size();const min=Math.min(w/W,h/H);view.s=Math.max(min,Math.min(40,view.s));const cw=W*view.s,ch=H*view.s;view.ox=cw<=w?(w-cw)/2:Math.min(0,Math.max(w-cw,view.ox));view.oy=ch<=h?(h-ch)/2:Math.min(0,Math.max(h-ch,view.oy));}
-  function apply(){canvas.style.transform=`translate(${view.ox}px,${view.oy}px) scale(${view.s})`;}
-  function fit(){const {w,h}=size();view.s=Math.min(w/W,h/H);view.ox=(w-W*view.s)/2;view.oy=(h-H*view.s)/2;apply();}
-  fit(); window.addEventListener('resize',()=>{clamp();apply();});
-  stage.addEventListener('wheel',e=>{e.preventDefault();const r=stage.getBoundingClientRect();const x=e.clientX-r.left,y=e.clientY-r.top;const f=e.deltaY<0?1.2:1/1.2;const min=Math.min(size().w/W,size().h/H);const ns=Math.max(min,Math.min(40,view.s*f));const k=ns/view.s;view.ox=x-(x-view.ox)*k;view.oy=y-(y-view.oy)*k;view.s=ns;clamp();apply();},{passive:false});
-  stage.addEventListener('dblclick',fit);
-  let drag=null;
-  stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;drag={x:e.clientX,y:e.clientY,ox:view.ox,oy:view.oy};stage.classList.add('dragging');stage.setPointerCapture(e.pointerId);});
-  stage.addEventListener('pointermove',e=>{if(!drag)return;view.ox=drag.ox+(e.clientX-drag.x);view.oy=drag.oy+(e.clientY-drag.y);clamp();apply();});
-  const end=()=>{drag=null;stage.classList.remove('dragging');};
-  stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
-
-  // snapshot + diff polling
-  let since=0,busy=false;
-  function setConn(t,live){const el=$('conn');el.textContent=t;el.classList.toggle('live',!!live);}
-  function u64(dv,o){return dv.getUint32(o,true)+dv.getUint32(o+4,true)*4294967296;}
-  async function snapshot(){
-    if(busy)return; busy=true;
-    try{
-      const buf=await (await fetch('/api/canvas.rgb',{cache:'no-store'})).arrayBuffer();
-      since=u64(new DataView(buf,0,8),0);
-      const rgb=new Uint8Array(buf,8,W*H*3), d=img.data;
-      for(let i=0,p=0,q=0;i<W*H;i++,p+=4,q+=3){d[p]=rgb[q];d[p+1]=rgb[q+1];d[p+2]=rgb[q+2];d[p+3]=255;}
-      dirty=true; setConn('live',true);
-    }catch(e){setConn('offline',false);}
-    busy=false;
+  function toast(msg, bad) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.toggle('bad', !!bad);
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 3200);
   }
-  async function poll(){
-    if(busy){setTimeout(poll,80);return;}
-    try{
-      const buf=await (await fetch('/api/diffs?since='+since,{cache:'no-store'})).arrayBuffer();
-      if(buf.byteLength>=9){
-        const st=new DataView(buf,0,9).getUint8(0), seq=u64(new DataView(buf,1,8),0);
-        if(st===1){ await snapshot(); }
-        else{
-          const b=new Uint8Array(buf,9), n=(b.length/6)|0, d=img.data;
-          for(let i=0;i<n;i++){const o=i*6,idx=(b[o]<<16)|(b[o+1]<<8)|b[o+2],p=idx*4;d[p]=b[o+3];d[p+1]=b[o+4];d[p+2]=b[o+5];d[p+3]=255;}
-          if(n>0)dirty=true; since=seq; setConn('live',true);
+  function esc(t) {
+    return String(t).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function fmt(n) { return Number(n || 0).toLocaleString(); }
+
+  // ------------------------------------------------------------ canvas view
+  function stageSize() {
+    const s = $('stage');
+    return { w: s.clientWidth, h: s.clientHeight };
+  }
+  function clampView() {
+    const { w, h } = stageSize();
+    const min = Math.min(w / state.W, h / state.H);
+    state.view.s = Math.max(min, Math.min(48, state.view.s));
+    const cw = state.W * state.view.s, ch = state.H * state.view.s;
+    state.view.ox = cw <= w ? (w - cw) / 2 : Math.min(0, Math.max(w - cw, state.view.ox));
+    state.view.oy = ch <= h ? (h - ch) / 2 : Math.min(0, Math.max(h - ch, state.view.oy));
+  }
+  function applyView() {
+    state.canvas.style.transform = `translate(${state.view.ox}px,${state.view.oy}px) scale(${state.view.s})`;
+  }
+  function fitView() {
+    const { w, h } = stageSize();
+    state.view.s = Math.min(w / state.W, h / state.H);
+    state.view.ox = (w - state.W * state.view.s) / 2;
+    state.view.oy = (h - state.H * state.view.s) / 2;
+    applyView();
+  }
+  function zoomAt(factor, cx, cy) {
+    const r = $('stage').getBoundingClientRect();
+    const x = cx - r.left, y = cy - r.top;
+    const { w, h } = stageSize();
+    const min = Math.min(w / state.W, h / state.H);
+    const ns = Math.max(min, Math.min(48, state.view.s * factor));
+    const k = ns / state.view.s;
+    state.view.ox = x - (x - state.view.ox) * k;
+    state.view.oy = y - (y - state.view.oy) * k;
+    state.view.s = ns;
+    clampView(); applyView();
+  }
+  function zoomCenter(factor) {
+    const r = $('stage').getBoundingClientRect();
+    zoomAt(factor, r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  // ------------------------------------------------------------ live canvas
+  function setConn(text, cls) {
+    $('conn-text').textContent = text;
+    $('conn').className = 'pill ' + (cls || '');
+  }
+  function u64(dv, o) { return dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 4294967296; }
+  async function loadSnapshot() {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      const buf = await (await fetch('/api/canvas.rgb', { cache: 'no-store' })).arrayBuffer();
+      state.since = u64(new DataView(buf, 0, 8), 0);
+      const rgb = new Uint8Array(buf, 8, state.W * state.H * 3), d = state.img.data;
+      for (let i = 0, p = 0, q = 0; i < state.W * state.H; i++, p += 4, q += 3) {
+        d[p] = rgb[q]; d[p + 1] = rgb[q + 1]; d[p + 2] = rgb[q + 2]; d[p + 3] = 255;
+      }
+      state.dirty = true;
+      setConn('live', 'live');
+    } catch (e) { setConn('offline', 'offline'); }
+    state.busy = false;
+  }
+  let pollTimer = 0;
+  async function pollDiffs() {
+    if (state.busy) { pollTimer = setTimeout(pollDiffs, 80); return; }
+    state.busy = true;
+    try {
+      const buf = await (await fetch('/api/diffs?since=' + state.since, { cache: 'no-store' })).arrayBuffer();
+      if (buf.byteLength >= 9) {
+        const dv = new DataView(buf, 0, 9);
+        const status = dv.getUint8(0), seq = u64(dv, 1);
+        if (status === 1) {
+          state.busy = false;
+          await loadSnapshot();
+          state.busy = true;
+        } else {
+          const b = new Uint8Array(buf, 9), n = (b.length / 6) | 0, d = state.img.data;
+          for (let i = 0; i < n; i++) {
+            const o = i * 6;
+            const idx = (b[o] << 16) | (b[o + 1] << 8) | b[o + 2];
+            const p = idx * 4;
+            d[p] = b[o + 3]; d[p + 1] = b[o + 4]; d[p + 2] = b[o + 5]; d[p + 3] = 255;
+          }
+          if (n > 0) state.dirty = true;
+          state.since = seq;
+          setConn('live', 'live');
         }
       }
-    }catch(e){setConn('offline',false);}
-    setTimeout(poll,80);
+    } catch (e) { setConn('offline', 'offline'); }
+    state.busy = false;
+    pollTimer = setTimeout(pollDiffs, 80);
   }
-  await snapshot(); setTimeout(poll,80);
-
-  // plans
-  let active=null;
-  const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-  async function loadPlans(){
-    const box=$('plans');
-    let data;
-    try{data=await (await fetch('/api/plans',{cache:'no-store'})).json();}catch(e){box.innerHTML='<p class="empty">could not load plans</p>';return;}
-    box.innerHTML='';
-    if(!data.plans.length){box.innerHTML='<p class="empty">No plans yet. Run <code>./bin/pplab plan ...</code> into <code>plans/</code> or upload a .pxpl.</p>';return;}
-    for(const p of data.plans){
-      const el=document.createElement('div'); el.className='plan'; el.dataset.name=p.name;
-      const badge=p.budget_ok?'<span class="badge ok">fits</span>':'<span class="badge bad">over budget</span>';
-      const dur=p.duration_ms?(p.duration_ms/1000).toFixed(2)+'s':'static';
-      const meta=`${p.frames} frame${p.frames===1?'':'s'} · ${dur} · ${Number(p.total_pixels).toLocaleString()} px`
-        +(p.avg_px_per_s?` · avg ${Math.round(p.avg_px_per_s).toLocaleString()} px/s`:'')
-        +(p.peak_frame_px_per_s?` · peak ${Math.round(p.peak_frame_px_per_s).toLocaleString()} px/s`:'');
-      el.innerHTML=`<div class="plan-name">${esc(p.name)}</div>${badge}<div class="plan-meta">${esc(meta)}</div>`;
-      const btn=document.createElement('button'); btn.textContent='Play';
-      btn.addEventListener('click',async()=>{
-        const rate=Math.max(0,Number($('rate').value)||0), loop=$('loop').checked?1:0;
-        const res=await fetch(`/api/play?name=${encodeURIComponent(p.name)}&loop=${loop}&rate=${rate}`,{method:'POST'});
-        if(!res.ok) alert('play failed');
-        active=p.name; mark();
-      });
-      el.append(btn); box.append(el);
+  function tick() {
+    if (state.dirty) {
+      state.dirty = false;
+      state.ctx.putImageData(state.img, 0, 0);
     }
-    mark();
+    requestAnimationFrame(tick);
   }
-  function mark(){document.querySelectorAll('.plan').forEach(el=>{const on=el.dataset.name===active;el.classList.toggle('playing',on);const b=el.querySelector('button');if(b)b.textContent=on?'Restart':'Play';});}
-  $('stop').onclick=async()=>{await fetch('/api/stop',{method:'POST'});active=null;mark();};
-  $('reset').onclick=async()=>{await fetch('/api/reset',{method:'POST'});active=null;mark();};
-  $('upload').onchange=async e=>{
-    const f=e.target.files[0]; e.target.value=''; if(!f)return;
-    if(!f.name.endsWith('.pxpl')){alert('choose a .pxpl plan file');return;}
-    const res=await fetch('/api/plan?name='+encodeURIComponent(f.name),{method:'POST',body:await f.arrayBuffer()});
-    if(!res.ok)alert('upload failed'); loadPlans();
-  };
-  await loadPlans();
+
+  // ------------------------------------------------------------- status UI
+  async function pollStatus() {
+    try {
+      const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
+      state.status = st;
+      renderStatus(st);
+      setConn('live', 'live');
+    } catch (e) { setConn('offline', 'offline'); }
+    setTimeout(pollStatus, 600);
+  }
+  function renderStatus(st) {
+    const box = $('mode-box'), name = $('mode-name'), sub = $('mode-sub');
+    const pill = $('mode-pill'), pillText = $('mode-pill-text');
+    box.className = 'mode ' + st.mode;
+    let modeLabel = 'IDLE', modeSub = 'no active task';
+    if (st.mode === 'task') {
+      modeLabel = 'TASK RUNNING'; modeSub = st.task_name || '—';
+    } else if (st.mode === 'maintenance') {
+      modeLabel = 'MAINTENANCE'; modeSub = st.target_name ? 'maintaining ' + st.target_name : 'repair loop active';
+    } else if (st.mode === 'queued') {
+      modeLabel = 'QUEUED'; modeSub = st.queue_names || 'next task pending';
+    }
+    name.textContent = modeLabel;
+    sub.textContent = modeSub;
+    pill.className = 'pill ' + (st.mode === 'task' ? 'task' : st.mode === 'maintenance' ? 'maint' : st.mode === 'queued' ? '' : 'idle');
+    pillText.textContent = modeLabel;
+    $('pixels-today').textContent = fmt(st.pixels_today) + ' px today';
+
+    const framePct = st.task_frames > 0 ? Math.min(100, Math.round((st.task_frame / st.task_frames) * 100)) : 0;
+    $('metric-progress').textContent = st.mode === 'task' && st.task_frames > 0
+      ? `${st.task_frame}/${st.task_frames}` : (st.mode === 'maintenance' ? 'KEEP' : '—');
+    const targetPct = st.target_total > 0 ? Math.round((st.target_matched / st.target_total) * 100) : 0;
+    $('metric-matched').textContent = st.target_total > 0 ? `${targetPct}%` : '—';
+    $('metric-queue').textContent = st.queue_len;
+
+    $('task-bar-wrap').style.display = st.mode === 'task' && st.task_frames > 0 ? 'block' : 'none';
+    $('task-bar').style.width = framePct + '%';
+    $('target-bar-wrap').style.display = st.target_total > 0 ? 'block' : 'none';
+    $('target-bar').style.width = targetPct + '%';
+
+    $('task-label').textContent = st.mode === 'task' ? 'Task' : 'Mode';
+    if (st.mode === 'task') {
+      const passes = st.task_passes === 0 ? '∞' : st.task_passes;
+      $('task-value').textContent = `${st.task_name} · frame ${st.task_frame}/${st.task_frames} · pass ${st.task_pass || 1}/${passes}`;
+    } else if (st.mode === 'maintenance') {
+      $('task-value').textContent = 'maintenance · repairing overwritten pixels';
+    } else if (st.mode === 'queued') {
+      $('task-value').textContent = 'queued · starting next task';
+    } else {
+      $('task-value').textContent = '—';
+    }
+    $('target-value').textContent = st.target_total > 0
+      ? `${st.target_name} · matched ${fmt(st.target_matched)}/${fmt(st.target_total)} · missing ${fmt(st.target_missing)}`
+      : 'no target';
+    $('stage-target').style.display = st.target_total > 0 ? 'inline-flex' : 'none';
+    $('stage-target').textContent = st.target_total > 0 ? `TARGET ${targetPct}% · ${st.target_name}` : '';
+
+    const chips = $('queue-chips');
+    chips.innerHTML = '';
+    const names = (st.queue_names || '').split(',').filter(Boolean);
+    names.forEach((n, i) => {
+      const c = document.createElement('span');
+      c.className = 'chip' + (i === 0 ? ' green' : '');
+      c.textContent = `${i + 1}. ${n}`;
+      chips.append(c);
+    });
+
+    const target = st.target_name || '';
+    const img = $('target-img'), empty = $('target-empty');
+    if (target) {
+      const src = '/api/preview?name=' + encodeURIComponent(target) + '&t=' + Date.now();
+      if (state.targetSrc !== src) {
+        state.targetSrc = src;
+        img.onload = () => { img.style.display = 'block'; empty.style.display = 'none'; };
+        img.onerror = () => { img.style.display = 'none'; empty.style.display = 'block'; empty.textContent = 'preview unavailable'; };
+        img.src = src;
+      }
+    } else {
+      state.targetSrc = '';
+      img.style.display = 'none';
+      img.removeAttribute('src');
+      empty.style.display = 'block';
+      empty.textContent = 'active task / maintenance target preview appears here';
+    }
+
+    state.activeTask = st.mode === 'task' ? st.task_name : '';
+    state.maintTarget = st.mode === 'maintenance' ? st.target_name : '';
+    document.querySelectorAll('.plan').forEach((el) => {
+      el.classList.toggle('active', el.dataset.name === state.activeTask);
+      el.classList.toggle('maint', el.dataset.name === state.maintTarget);
+    });
+  }
+
+  // ---------------------------------------------------------------- plans
+  async function loadPlans() {
+    const box = $('plans');
+    let data;
+    try { data = await (await fetch('/api/plans', { cache: 'no-store' })).json(); }
+    catch (e) { box.innerHTML = '<p class="empty">could not load plans</p>'; return; }
+    state.plans = data.plans || [];
+    if (!state.plans.length) {
+      box.innerHTML = '<p class="empty">No plans yet. Upload an image/GIF/video above, or run <code>./bin/pplab plan ... -o plans/art.pxpl</code>.</p>';
+      return;
+    }
+    box.innerHTML = '';
+    for (const p of state.plans) {
+      const el = document.createElement('div');
+      el.className = 'plan';
+      el.dataset.name = p.name;
+      const badge = p.budget_ok ? '<span class="badge ok">fits</span>' : '<span class="badge bad">over budget</span>';
+      const loopBadge = p.loop_play ? '<span class="badge">loop</span>' : '';
+      const dur = p.duration_ms ? (p.duration_ms / 1000).toFixed(2) + 's' : 'static';
+      const meta = `${p.frames} frame${p.frames === 1 ? '' : 's'} · ${dur} · ${fmt(p.total_pixels)} px`
+        + (p.avg_px_per_s ? ` · avg ${fmt(Math.round(p.avg_px_per_s))}/s` : '')
+        + (p.peak_frame_px_per_s ? ` · peak ${fmt(Math.round(p.peak_frame_px_per_s))}/s` : '');
+      const thumb = document.createElement('div');
+      thumb.className = 'thumb';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = p.name;
+      img.src = '/api/preview?name=' + encodeURIComponent(p.name) + '&t=' + Date.now();
+      img.onerror = () => { thumb.innerHTML = '<span class="ph">no preview</span>'; };
+      thumb.append(img);
+      const main = document.createElement('div');
+      main.className = 'plan-main';
+      main.innerHTML = `<div class="plan-head"><span class="plan-name" title="${esc(p.name)}">${esc(p.name)}</span>${badge}${loopBadge}</div>`
+        + `<div class="plan-meta">${esc(meta)}</div>`;
+      const actions = document.createElement('div');
+      actions.className = 'plan-actions';
+      const mk = (label, cls, title, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'btn sm ' + cls; b.textContent = label; b.title = title;
+        b.addEventListener('click', fn);
+        return b;
+      };
+      actions.append(
+        mk('▶ RUN', 'primary', 'Enqueue one pass', () => playPlan(p.name, 1)),
+        mk('∞ LOOP', '', 'Enqueue infinite loop', () => playPlan(p.name, 0)),
+        mk('MAINTAIN', 'cyan', 'Set as maintenance target (repair loop)', () => maintainPlan(p.name)),
+        mk('×', 'danger', 'Delete this plan', () => deletePlan(p.name))
+      );
+      main.append(actions);
+      el.append(thumb, main);
+      box.append(el);
+    }
+    if (state.status) renderStatus(state.status);
+  }
+  async function playPlan(name, passes) {
+    const rate = Math.max(0, Number($('rate').value) || 0);
+    const res = await fetch(`/api/play?name=${encodeURIComponent(name)}&passes=${passes}&rate=${rate}`, { method: 'POST' });
+    if (!res.ok) { toast('play failed', true); return; }
+    toast(`queued ${name}${passes === 0 ? ' (loop)' : ''}`);
+    pollStatusNow();
+  }
+  async function maintainPlan(name) {
+    const res = await fetch('/api/maintain?name=' + encodeURIComponent(name), { method: 'POST' });
+    if (!res.ok) { toast('maintain failed', true); return; }
+    toast(`maintenance target: ${name}`);
+    pollStatusNow();
+  }
+  async function deletePlan(name) {
+    if (!confirm(`Delete ${name}?`)) return;
+    const res = await fetch('/api/delete?name=' + encodeURIComponent(name), { method: 'POST' });
+    if (!res.ok) { toast('delete failed', true); return; }
+    toast(`deleted ${name}`);
+    loadPlans(); pollStatusNow();
+  }
+  async function clearMaintenance() {
+    await fetch('/api/maintain?clear=1', { method: 'POST' });
+    toast('maintenance cleared');
+    pollStatusNow();
+  }
+  async function pollStatusNow() {
+    try { const st = await (await fetch('/api/status', { cache: 'no-store' })).json(); state.status = st; renderStatus(st); } catch (e) {}
+  }
+
+  // -------------------------------------------------------------- upload UI
+  function safeName(name) {
+    return String(name || '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
+  }
+  function setupUpload() {
+    const fileEl = $('file'), nameEl = $('up-name');
+    fileEl.addEventListener('change', () => {
+      const f = fileEl.files[0];
+      if (!f) return;
+      const n = safeName(f.name);
+      nameEl.value = n;
+      if (/\.(png|jpe?g|webp|gif|bmp|qoi|ppm)$/i.test(n)) {
+        const url = URL.createObjectURL(f);
+        const im = new Image();
+        im.onload = () => {
+          if (!$('up-w').value) $('up-w').value = im.naturalWidth;
+          if (!$('up-h').value) $('up-h').value = im.naturalHeight;
+          URL.revokeObjectURL(url);
+        };
+        im.src = url;
+      }
+    });
+    $('upload-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = fileEl.files[0];
+      if (!f) { toast('choose a file first', true); return; }
+      const name = safeName(nameEl.value || f.name);
+      if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) { toast('bad file name', true); return; }
+      const isPlan = /\.pxpl$/i.test(name);
+      const btn = $('upload-btn');
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = isPlan ? 'UPLOADING…' : 'CONVERTING…';
+      try {
+        const body = await f.arrayBuffer();
+        let res;
+        if (isPlan) {
+          res = await fetch('/api/plan?name=' + encodeURIComponent(name), { method: 'POST', body });
+        } else {
+          const q = new URLSearchParams({
+            name,
+            x: String(Number($('up-x').value) || 0),
+            y: String(Number($('up-y').value) || 0),
+            width: String(Number($('up-w').value) || 0),
+            height: String(Number($('up-h').value) || 0),
+            fps: String(Math.max(1, Number($('up-fps').value) || 10)),
+            budget: String(Number($('up-budget').value) || 0),
+          });
+          if ($('up-mono-on').checked) q.set('mono', String(Math.max(1, Math.min(255, Number($('up-mono').value) || 128))));
+          if ($('up-loop').value !== '') q.set('loop', $('up-loop').value);
+          res = await fetch('/api/upload?' + q.toString(), { method: 'POST', body });
+        }
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          toast('upload failed: ' + (text.trim() || res.status), true);
+        } else {
+          toast(isPlan ? 'plan uploaded' : 'plan generated');
+          await loadPlans();
+          pollStatusNow();
+        }
+      } catch (err) {
+        toast('upload error: ' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------- initialization
+  async function boot() {
+    const cfg = await (await fetch('/api/config', { cache: 'no-store' })).json();
+    state.W = cfg.width; state.H = cfg.height;
+    $('dims').textContent = `${state.W}×${state.H} · ${cfg.rate} px/s`;
+    $('rate').value = cfg.rate || 48000;
+
+    state.canvas = $('canvas');
+    state.canvas.width = state.W; state.canvas.height = state.H;
+    state.ctx = state.canvas.getContext('2d', { alpha: false });
+    state.img = state.ctx.createImageData(state.W, state.H);
+    { const d = state.img.data; for (let i = 0; i < d.length; i += 4) { d[i] = 11; d[i + 1] = 16; d[i + 2] = 38; d[i + 3] = 255; } state.ctx.putImageData(state.img, 0, 0); }
+
+    const stage = $('stage');
+    fitView();
+    window.addEventListener('resize', () => { clampView(); applyView(); });
+    window.addEventListener('orientationchange', () => setTimeout(() => { fitView(); }, 120));
+
+    // zoom buttons + wheel
+    $('zoom-in').addEventListener('click', () => zoomCenter(1.5));
+    $('zoom-out').addEventListener('click', () => zoomCenter(1 / 1.5));
+    $('zoom-fit').addEventListener('click', fitView);
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomAt(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
+    }, { passive: false });
+
+    // pointer drag + pinch zoom
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.zoom-btn')) return;
+      stage.setPointerCapture(e.pointerId);
+      state.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (state.pointers.size === 1) {
+        state.drag = { x: e.clientX, y: e.clientY, ox: state.view.ox, oy: state.view.oy };
+        stage.classList.add('dragging');
+        state.pinch = null;
+      } else if (state.pointers.size === 2) {
+        const pts = Array.from(state.pointers.values());
+        const dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
+        state.pinch = {
+          dist: Math.hypot(dx, dy),
+          cx: (pts[0].x + pts[1].x) / 2, cy: (pts[0].y + pts[1].y) / 2,
+          s: state.view.s, ox: state.view.ox, oy: state.view.oy,
+        };
+        state.drag = null;
+      }
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!state.pointers.has(e.pointerId)) return;
+      state.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (state.pointers.size === 2 && state.pinch) {
+        const pts = Array.from(state.pointers.values());
+        const dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const r = stage.getBoundingClientRect();
+        const cx = (pts[0].x + pts[1].x) / 2 - r.left, cy = (pts[0].y + pts[1].y) / 2 - r.top;
+        const p = state.pinch;
+        const factor = dist / (p.dist || 1);
+        const { w, h } = stageSize();
+        const min = Math.min(w / state.W, h / state.H);
+        const ns = Math.max(min, Math.min(48, p.s * factor));
+        const k = ns / p.s;
+        const startCx = p.cx - r.left, startCy = p.cy - r.top;
+        state.view.s = ns;
+        state.view.ox = cx - (startCx - p.ox) * k;
+        state.view.oy = cy - (startCy - p.oy) * k;
+        clampView(); applyView();
+      } else if (state.drag) {
+        state.view.ox = state.drag.ox + (e.clientX - state.drag.x);
+        state.view.oy = state.drag.oy + (e.clientY - state.drag.y);
+        clampView(); applyView();
+      }
+    });
+    const endPointer = (e) => {
+      state.pointers.delete(e.pointerId);
+      if (state.pointers.size < 2) state.pinch = null;
+      if (state.pointers.size === 0) { state.drag = null; stage.classList.remove('dragging'); }
+      else if (state.pointers.size === 1) {
+        const only = Array.from(state.pointers.values())[0];
+        state.drag = { x: only.x, y: only.y, ox: state.view.ox, oy: state.view.oy };
+      }
+    };
+    stage.addEventListener('pointerup', endPointer);
+    stage.addEventListener('pointercancel', endPointer);
+    stage.addEventListener('dblclick', fitView);
+
+    // buttons
+    $('stop-btn').addEventListener('click', async () => {
+      await fetch('/api/stop', { method: 'POST' });
+      toast('stopped · queue cleared'); pollStatusNow();
+    });
+    $('reset-btn').addEventListener('click', async () => {
+      if (!confirm('Reset canvas, stop tasks and clear maintenance?')) return;
+      await fetch('/api/reset', { method: 'POST' });
+      toast('canvas reset'); pollStatusNow(); loadPlans();
+    });
+    $('refresh-plans').addEventListener('click', loadPlans);
+    setupUpload();
+
+    // live data
+    tick();
+    await loadSnapshot();
+    pollTimer = setTimeout(pollDiffs, 80);
+    pollStatus();
+
+    // expose maintenance clear via keyboard/button? add hidden keyboard shortcut: Shift+M clears maintenance
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'm' && e.shiftKey) clearMaintenance();
+      if (e.key === 'Escape') { state.drag = null; state.pinch = null; state.pointers.clear(); stage.classList.remove('dragging'); }
+    });
+
+    pollStatusNow();
+    await loadPlans();
+  }
+  boot().catch((err) => {
+    console.error(err);
+    setConn('boot error', 'offline');
+    toast('boot failed: ' + err.message, true);
+  });
 })();
 </script>
 </body>
