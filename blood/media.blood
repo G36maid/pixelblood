@@ -1,0 +1,378 @@
+namespace pplab
+
+pub const DEFAULT_BG: u32 = 0x0b1026
+
+/// Options shared by image, GIF and video conversion.
+pub struct PlanOptions {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub mono: bool
+    pub threshold: u8
+    pub palette: Vec<u32>
+    pub backdrop_set: bool
+    pub backdrop: u32
+    pub max_frames: u32
+    pub budget: u64
+    pub loop_mode: u8
+    pub start_s: u32
+    pub duration_s: u32
+    pub canvas_w: u32
+    pub canvas_h: u32
+}
+
+pub fn PlanOptions.default() -> PlanOptions {
+    PlanOptions {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        fps: 10,
+        mono: false,
+        threshold: 128,
+        palette: Vec.new<u32>(),
+        backdrop_set: false,
+        backdrop: DEFAULT_BG,
+        max_frames: 0,
+        budget: 0,
+        loop_mode: 0,
+        start_s: 0,
+        duration_s: 0,
+        canvas_w: 2560,
+        canvas_h: 1440,
+    }
+}
+
+fn loop_choice(mode: u8, default_loop: bool) -> bool {
+    if mode == 1 {
+        true
+    } else if mode == 2 {
+        false
+    } else {
+        default_loop
+    }
+}
+
+fn resolve_size(sw: u32, sh: u32, width: u32, height: u32) -> (u32, u32) {
+    if width == 0 && height == 0 {
+        return (sw, sh)
+    }
+    if width == 0 {
+        let w = sw.to_u64() * height.to_u64() / sh.to_u64()
+        let ww = if w < 1 { 1 } else { w }
+        return (ww.to_u32(), height)
+    }
+    if height == 0 {
+        let h = sh.to_u64() * width.to_u64() / sw.to_u64()
+        let hh = if h < 1 { 1 } else { h }
+        return (width, hh.to_u32())
+    }
+    (width, height)
+}
+
+fn style_pixel(r: u8, g: u8, b: u8, opts: PlanOptions) -> (u8, u8, u8) {
+    let rr = r.to_u32()
+    let gg = g.to_u32()
+    let bb = b.to_u32()
+    if opts.mono {
+        let lum = (rr * 299 + gg * 587 + bb * 114) / 1000
+        if lum >= opts.threshold.to_u32() {
+            rr = 255
+            gg = 255
+            bb = 255
+        } else {
+            rr = 0
+            gg = 0
+            bb = 0
+        }
+    }
+    if opts.palette.len() > 0 {
+        let best_i: u64 = 0
+        let best_d: i64 = 1_000_000_000
+        for i in 0..opts.palette.len() {
+            let c = opts.palette[i]
+            let pr = ((c >> 16) & 255).to_i64()
+            let pg = ((c >> 8) & 255).to_i64()
+            let pb = (c & 255).to_i64()
+            let dr = rr.to_i64() - pr
+            let dg = gg.to_i64() - pg
+            let db = bb.to_i64() - pb
+            let d = dr * dr + dg * dg + db * db
+            if d < best_d {
+                best_d = d
+                best_i = i
+            }
+        }
+        let c = opts.palette[best_i]
+        rr = (c >> 16) & 255
+        gg = (c >> 8) & 255
+        bb = c & 255
+    }
+    (rr.to_u8(), gg.to_u8(), bb.to_u8())
+}
+
+fn process_rgba(
+    src: view image.Image,
+    backdrop_set: bool,
+    backdrop: u32,
+    opts: PlanOptions,
+) -> (Vec<u8>, Vec<u8>) {
+    let n = src.w.to_u64() * src.h.to_u64()
+    let rgb = Vec.with_capacity<u8>(n * 3)
+    let mask = Vec.with_capacity<u8>(n)
+    let br = (backdrop >> 16) & 255
+    let bg = (backdrop >> 8) & 255
+    let bl = backdrop & 255
+    let px = src.pixels.view_of()
+    for i in 0..n {
+        let o = i * 4
+        let r8 = px[o]
+        let g8 = px[o + 1]
+        let b8 = px[o + 2]
+        let a8 = px[o + 3]
+        if backdrop_set {
+            let a = a8.to_u32()
+            let rr = (r8.to_u32() * a + br * (255 - a) + 127) / 255
+            let gg = (g8.to_u32() * a + bg * (255 - a) + 127) / 255
+            let bb = (b8.to_u32() * a + bl * (255 - a) + 127) / 255
+            let (sr, sg, sb) = style_pixel(rr.to_u8(), gg.to_u8(), bb.to_u8(), opts)
+            rgb.push(sr)
+            rgb.push(sg)
+            rgb.push(sb)
+            mask.push(1)
+        } else {
+            if a8 > 0 {
+                mask.push(1)
+            } else {
+                mask.push(0)
+            }
+            let (sr, sg, sb) = style_pixel(r8, g8, b8, opts)
+            rgb.push(sr)
+            rgb.push(sg)
+            rgb.push(sb)
+        }
+    }
+    (rgb, mask)
+}
+
+fn process_rgb(raw: [u8], w: u32, h: u32, opts: PlanOptions) -> (Vec<u8>, Vec<u8>) {
+    let n = w.to_u64() * h.to_u64()
+    let rgb = Vec.with_capacity<u8>(n * 3)
+    let mask = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        let o = i * 3
+        let (sr, sg, sb) = style_pixel(raw[o], raw[o + 1], raw[o + 2], opts)
+        rgb.push(sr)
+        rgb.push(sg)
+        rgb.push(sb)
+        mask.push(1)
+    }
+    (rgb, mask)
+}
+
+fn decode_image(data: [u8]) -> image.Image fails { MediaError } {
+    let decoded = try { image.decode(data, image.Caps.default())? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 11 }
+        },
+    }
+    decoded
+}
+
+fn resample_media(src: view image.Image, tw: u32, th: u32) -> image.Image fails { MediaError } {
+    if src.w == tw && src.h == th {
+        return image.Image { w: tw, h: th, pixels: src.pixels.clone() }
+    }
+    let resized = try { image.resample(src, tw, th, image.Filter.Lanczos)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 10 }
+        },
+    }
+    resized
+}
+
+fn format_size(sw: u32, sh: u32, width: u32, height: u32) -> (u32, u32) {
+    resolve_size(sw, sh, width, height)
+}
+
+fn plan_image(data: Vec<u8>, opts: PlanOptions) -> Vec<u8> fails { MediaError, BuildError } {
+    let img = decode_image(data.view_of())?
+    let (tw, th) = format_size(img.w, img.h, opts.width, opts.height)
+    let resized = resample_media(img, tw, th)?
+    let (rgb, mask) = process_rgba(resized, opts.backdrop_set, opts.backdrop, opts)
+    let loop_play = loop_choice(opts.loop_mode, false)
+    let b = PlanBuilder.new(opts.x, opts.y, opts.canvas_w, opts.canvas_h, loop_play, opts.budget)
+    b.add_frame(tw, th, rgb, mask, 0)?
+    b.finish()?
+}
+
+fn plan_gif(data: Vec<u8>, opts: PlanOptions) -> Vec<u8> fails { MediaError, BuildError } {
+    let reader = try { image.gif_open(data.view_of(), image.Caps.default())? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 20 }
+        },
+    }
+    let src_w = reader.frame().w
+    let src_h = reader.frame().h
+    let (tw, th) = format_size(src_w, src_h, opts.width, opts.height)
+    let loop_play = loop_choice(opts.loop_mode, true)
+    let backdrop = if opts.backdrop_set { opts.backdrop } else { DEFAULT_BG }
+    let b = PlanBuilder.new(opts.x, opts.y, opts.canvas_w, opts.canvas_h, loop_play, opts.budget)
+    let frames_added: u64 = 0
+    while true {
+        if opts.max_frames > 0 && frames_added >= opts.max_frames.to_u64() {
+            break
+        }
+        let next = try { image.gif_next(data.view_of(), mut reader)? } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                fail MediaError { code: 21 }
+            },
+        }
+        if next is .Some(frame) {
+            let resized = resample_media(reader.frame(), tw, th)?
+            let (rgb, mask) = process_rgba(resized, true, backdrop, opts)
+            let raw_delay = frame.delay_ms
+            let delay = if raw_delay == 0 || raw_delay <= 10 {
+                100
+            } else if raw_delay < 20 {
+                20
+            } else {
+                raw_delay
+            }
+            b.add_frame(tw, th, rgb, mask, delay)?
+            frames_added += 1
+        } else {
+            break
+        }
+    }
+    b.finish()?
+}
+
+fn is_video_name(path: str) -> bool {
+    path.ends_with(".mp4")
+        || path.ends_with(".webm")
+        || path.ends_with(".mov")
+        || path.ends_with(".mkv")
+        || path.ends_with(".avi")
+        || path.ends_with(".m4v")
+}
+
+fn is_gif_name(path: str) -> bool {
+    path.ends_with(".gif") || path.ends_with(".GIF")
+}
+
+fn is_gif_data(data: [u8]) -> bool {
+    data.len() >= 3 && data[0] == 71 && data[1] == 73 && data[2] == 70
+}
+
+fn probe_video_size(path: str) -> (u32, u32) needs { std.sys.Process } fails { MediaError, std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("ffprobe")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-select_streams")
+    std.sys.arg(mut cmd, "v:0")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "stream=width,height")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "csv=p=0")
+    std.sys.arg(mut cmd, path)
+    let out = std.sys.Process.run(cmd)?
+    let lines = out.stdout.lines()
+    if lines.len() == 0 {
+        fail MediaError { code: 30 }
+    }
+    let parts = lines[0].trim().split(",")
+    if parts.len() < 2 {
+        fail MediaError { code: 31 }
+    }
+    let sw = std.num.parse_u64(parts[0].trim()) ?? 0
+    let sh = std.num.parse_u64(parts[1].trim()) ?? 0
+    if sw == 0 || sh == 0 {
+        fail MediaError { code: 32 }
+    }
+    (sw.to_u32(), sh.to_u32())
+}
+
+fn plan_video(
+    path: str,
+    opts: PlanOptions,
+) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { MediaError, std.sys.IoError, std.sys.Nonzero, BuildError } {
+    let (sw, sh) = probe_video_size(path)?
+    let (tw, th) = format_size(sw, sh, opts.width, opts.height)
+    let fps = if opts.fps == 0 { 10 } else { opts.fps }
+    let stamp = std.sys.Clock.now()
+    let tmp = "/tmp/pplab-video-$stamp.rgb"
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-nostdin")
+    std.sys.arg(mut cmd, "-y")
+    if opts.start_s > 0 {
+        std.sys.arg(mut cmd, "-ss")
+        std.sys.arg(mut cmd, "${opts.start_s}")
+    }
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, path)
+    if opts.duration_s > 0 {
+        std.sys.arg(mut cmd, "-t")
+        std.sys.arg(mut cmd, "${opts.duration_s}")
+    }
+    std.sys.arg(mut cmd, "-an")
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, "fps=$fps,scale=$tw:$th:flags=lanczos")
+    if opts.max_frames > 0 {
+        std.sys.arg(mut cmd, "-frames:v")
+        std.sys.arg(mut cmd, "${opts.max_frames}")
+    }
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "rawvideo")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "rgb24")
+    std.sys.arg(mut cmd, tmp)
+    let _run = std.sys.Process.run(cmd)?
+    let data = std.sys.Fs.read(tmp)?
+    let _removed = std.sys.Fs.remove(tmp) ?? ()
+    let frame_bytes = tw.to_u64() * th.to_u64() * 3
+    if frame_bytes == 0 {
+        fail MediaError { code: 33 }
+    }
+    let delay = if fps > 0 {
+        let d = 1000 / fps
+        if d < 1 { 1 } else { d }
+    } else {
+        100
+    }
+    let loop_play = loop_choice(opts.loop_mode, true)
+    let b = PlanBuilder.new(opts.x, opts.y, opts.canvas_w, opts.canvas_h, loop_play, opts.budget)
+    let total_frames = data.len() / frame_bytes
+    let limit = if opts.max_frames > 0 && opts.max_frames.to_u64() < total_frames {
+        opts.max_frames.to_u64()
+    } else {
+        total_frames
+    }
+    let offset: u64 = 0
+    for _fi in 0..limit {
+        let raw = data[offset..offset + frame_bytes]
+        let (rgb, mask) = process_rgb(raw, tw, th, opts)
+        b.add_frame(tw, th, rgb, mask, delay)?
+        offset += frame_bytes
+    }
+    b.finish()?
+}
+
+/// Build a PXPL plan from an image, GIF or video file.
+pub fn plan_from_file(
+    path: str,
+    opts: PlanOptions,
+) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { MediaError, std.sys.IoError, std.sys.Nonzero, BuildError } {
+    if is_video_name(path) {
+        return plan_video(path, opts)?
+    }
+    let data = std.sys.Fs.read(path)?
+    if is_gif_name(path) || is_gif_data(data.view_of()) {
+        return plan_gif(data, opts)?
+    }
+    plan_image(data, opts)?
+}
