@@ -1,10 +1,16 @@
 BLOOD ?= blood
 export PATH := $(HOME)/.blood/bin:$(PATH)
 
-.PHONY: test lint build serve clean
+.PHONY: test test-formal test-e2e lint build serve clean
 
-test:
+test: build
 	cd blood && $(BLOOD) test
+
+test-formal:
+	cd blood && $(BLOOD) test --tag formal
+
+test-e2e: build
+	cd blood && $(BLOOD) test --tag e2e
 
 lint:
 	cd blood && $(BLOOD) lint

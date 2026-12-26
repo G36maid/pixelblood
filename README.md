@@ -7,7 +7,9 @@
 blood/package.blood      package pplab（entry pplab.main, toolchain 0.0.23, ffi, deps image+http）
 blood/package.lock       鎖定 image / http / html / schedule / tls / tls.io
 blood/pplab.blood        全部實作：protocol / pacer / media / plan builder / task+maintenance / server / sender / keep / CLI
-blood/pplab_tests.blood  26 個測試
+blood/pplab_tests.blood  原有單元測試
+blood/formal_tests.blood 形式化驗證：verify.property（PBT）+ verify.Model model checking
+blood/e2e_tests.blood    @tag("e2e")：啟動真的 bin/pplab serve，走 TCP HTTP 全流程
 web/index.html           單檔 RWD 控制面板（CSS + JS 內嵌；Blood 血紅暗黑 terminal + 像素風格）
 examples/                sample.png / sample.gif
 Makefile                 test / lint / build / serve / clean
@@ -22,9 +24,11 @@ Makefile                 test / lint / build / serve / clean
 - 真畫布需要 IPv6 + ICMPv6 datagram socket（免 root，Linux `ping_group_range` 允許即可）。
 
 ```sh
-make test       # blood test（26 個測試）
-make lint       # blood lint（0 findings）
-make build      # bin/pplab
+make build        # bin/pplab（test 會先 build）
+make test         # 34 個測試：單元 + 形式化驗證 + E2E
+make test-formal  # 只跑 @tag("formal")：verify.property / verify.Model
+make test-e2e     # 只跑 @tag("e2e")：真的 server + TCP HTTP
+make lint         # blood lint（0 findings）
 ```
 
 ## 當成網路伺服器／背景常駐
@@ -180,6 +184,8 @@ Little-endian。Header 16 bytes：`magic "PXPL"(4) | version=1(1) | flags(1; bit
 ## 測試
 
 ```sh
-make test   # 26 個測試：protocol / pacer / plan builder / media / transparent alpha / server state / task queue / maintenance / preview / upload / remote stub
+make test       # 34 個測試：protocol / pacer / plan builder / media / transparent alpha / server state / task queue / maintenance / preview / upload / remote stub + verify.property / verify.Model + E2E
+make test-formal  # verify.property（Tape PBT，含 shrink/replay）與 verify.Model（explore 全狀態、Proved／Violated 反例）
+make test-e2e     # 啟動真的 bin/pplab serve，經 TCP HTTP 測 upload/preview/play/maintain/repair/diff/reset/delete
 make lint   # 0 findings
 ```
