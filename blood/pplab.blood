@@ -4,9 +4,9 @@ pub const WIDTH: u32 = 2560
 pub const HEIGHT: u32 = 1440
 pub const RATE: u64 = 48000
 pub const BURST: u64 = 48000
-pub const BG_R: u8 = 11
-pub const BG_G: u8 = 16
-pub const BG_B: u8 = 38
+pub const BG_R: u8 = 18
+pub const BG_G: u8 = 4
+pub const BG_B: u8 = 4
 pub const DEFAULT_SERVER: str = "https://pixelpings.ffmuc.net"
 
 // ---------------------------------------------------------------- protocol
