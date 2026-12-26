@@ -1,0 +1,2136 @@
+namespace pplab
+
+pub const WIDTH: u32 = 2560
+pub const HEIGHT: u32 = 1440
+pub const RATE: u64 = 48000
+pub const BURST: u64 = 48000
+pub const BG_R: u8 = 11
+pub const BG_G: u8 = 16
+pub const BG_B: u8 = 38
+pub const DEFAULT_SERVER: str = "https://pixelpings.ffmuc.net"
+
+// ---------------------------------------------------------------- protocol
+
+@derive(Copy)
+pub struct PlanError {
+    pub code: u64
+}
+
+@derive(Copy)
+pub struct BuildError {
+    pub code: u64
+}
+
+@derive(Copy)
+pub struct MediaError {
+    pub code: u64
+}
+
+@derive(Copy)
+pub struct PxFrame {
+    pub delay_ms: u32
+    pub offset: u64
+    pub count: u64
+}
+
+@derive(Copy)
+pub struct PxPixel {
+    pub x: u16
+    pub y: u16
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub struct Plan {
+    pub data: Vec<u8>
+    pub frames: Vec<PxFrame>
+    pub loop_play: bool
+}
+
+@derive(std.Json, Copy)
+pub struct PlanSummary {
+    pub frames: u64
+    pub duration_ms: u64
+    pub total_pixels: u64
+    pub avg_px_per_s: u64
+    pub peak_frame_px_per_s: u64
+    pub has_timing: bool
+    pub budget_ok: bool
+    pub peak_over: bool
+    pub avg_over: bool
+}
+
+fn decimal_group(v: u16) -> u16 {
+    ((v / 1000) % 10) << 12
+        | ((v / 100) % 10) << 8
+        | ((v / 10) % 10) << 4
+        | (v % 10)
+}
+
+pub fn pixel_octets(x: u16, y: u16, r: u8, g: u8, b: u8, width: u16, height: u16) -> Option<[u8; 16]> {
+    if x >= width || y >= height {
+        return .None
+    }
+    let gx = decimal_group(x)
+    let gy = decimal_group(y)
+    .Some([
+        0x20, 0x01, 0x06, 0x78, 0x0e, 0xd0, 0x12, 0x25,
+        (gx >> 8).to_u8(), (gx & 0xff).to_u8(),
+        (gy >> 8).to_u8(), (gy & 0xff).to_u8(),
+        r, g, b, 0,
+    ])
+}
+
+fn u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8)
+        | (data[pos + 2].to_u32() << 16)
+        | (data[pos + 3].to_u32() << 24)
+}
+
+pub fn parse(move data: Vec<u8>) -> Plan fails { PlanError } {
+    if data.len() < 16 {
+        fail PlanError { code: 1 }
+    }
+    if data[0] != 80 || data[1] != 88 || data[2] != 80 || data[3] != 76 {
+        fail PlanError { code: 2 }
+    }
+    if data[4] != 1 {
+        fail PlanError { code: 3 }
+    }
+    let flags = data[5]
+    let count = u32_le(data.view_of(), 8).to_u64()
+    if count > 1_000_000 {
+        fail PlanError { code: 4 }
+    }
+    let frames = Vec.with_capacity<PxFrame>(count)
+    let pos: u64 = 16
+    for _i in 0..count {
+        if pos + 8 > data.len() {
+            fail PlanError { code: 5 }
+        }
+        let delay = u32_le(data.view_of(), pos)
+        let pixels = u32_le(data.view_of(), pos + 4).to_u64()
+        let start = pos + 8
+        let end = start + pixels * 8
+        if end > data.len() {
+            fail PlanError { code: 6 }
+        }
+        frames.push(PxFrame { delay_ms: delay, offset: start, count: pixels })
+        pos = end
+    }
+    if pos != data.len() {
+        fail PlanError { code: 7 }
+    }
+    Plan { data: data, frames: frames, loop_play: (flags & 1) != 0 }
+}
+
+pub fn Plan.frame_count(p: Plan) -> u64 {
+    p.frames.len()
+}
+
+pub fn Plan.frame(p: Plan, index: u64) -> PxFrame {
+    p.frames[index]
+}
+
+pub fn Plan.duration_ms(p: Plan) -> u64 {
+    let total: u64 = 0
+    for i in 0..p.frames.len() {
+        total += p.frames[i].delay_ms.to_u64()
+    }
+    total
+}
+
+pub fn pixel_of(data: [u8], frame: PxFrame, index: u64) -> PxPixel {
+    let o = frame.offset + index * 8
+    PxPixel {
+        x: data[o].to_u16() | (data[o + 1].to_u16() << 8),
+        y: data[o + 2].to_u16() | (data[o + 3].to_u16() << 8),
+        r: data[o + 4],
+        g: data[o + 5],
+        b: data[o + 6],
+    }
+}
+
+pub fn summarize(p: Plan) -> PlanSummary {
+    let frames = p.frames.len()
+    let total: u64 = 0
+    let duration: u64 = 0
+    let peak: u64 = 0
+    for i in 0..frames {
+        let f = p.frames[i]
+        total += f.count
+        duration += f.delay_ms.to_u64()
+        if f.delay_ms > 0 {
+            let pps = f.count * 1000 / f.delay_ms.to_u64()
+            if pps > peak {
+                peak = pps
+            }
+        }
+    }
+    let avg: u64 = if duration > 0 { total * 1000 / duration } else { 0 }
+    let has_timing = duration > 0
+    let limit = RATE * 9 / 10
+    let peak_over = has_timing && peak > limit
+    let avg_over = has_timing && avg > limit
+    PlanSummary {
+        frames: frames,
+        duration_ms: duration,
+        total_pixels: total,
+        avg_px_per_s: avg,
+        peak_frame_px_per_s: peak,
+        has_timing: has_timing,
+        budget_ok: !(peak_over || avg_over),
+        peak_over: peak_over,
+        avg_over: avg_over,
+    }
+}
+
+pub struct PlanWriter {
+    pub body: std.bytes.Bytes
+    pub frames: u32
+}
+
+pub fn PlanWriter.new() -> PlanWriter {
+    PlanWriter { body: std.bytes.Bytes.with_capacity(4096), frames: 0 }
+}
+
+pub fn PlanWriter.add_frame(mut w: PlanWriter, delay_ms: u32, entries: std.bytes.Bytes) {
+    w.body.push_u32_le(delay_ms)
+    w.body.push_u32_le((entries.len() / 8).to_u32())
+    w.body.push_bytes(entries.view_of())
+    w.frames += 1
+}
+
+pub fn PlanWriter.finish(w: PlanWriter, loop_play: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(w.body.len() + 16)
+    out.push_byte(80)
+    out.push_byte(88)
+    out.push_byte(80)
+    out.push_byte(76)
+    out.push_byte(1)
+    out.push_byte(if loop_play { 1 } else { 0 })
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_u32_le(w.frames)
+    out.push_u32_le(0)
+    out.push_bytes(w.body.view_of())
+    out.into_vec()
+}
+
+fn hex_digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 {
+        c - 48
+    } else if c >= 97 && c <= 102 {
+        c - 87
+    } else if c >= 65 && c <= 70 {
+        c - 55
+    } else {
+        0
+    }
+}
+
+fn hex_pair(s: str, i: u64) -> u8 {
+    (hex_digit(s.byte(i)) << 4) | hex_digit(s.byte(i + 1))
+}
+
+// ------------------------------------------------------------------ pacer
+
+@derive(Copy)
+pub struct Pacer {
+    pub rate: f64
+    pub burst: f64
+    pub tokens: f64
+    pub last_ns: u64
+}
+
+pub fn Pacer.new(rate: u64, burst: u64, now_ns: u64) -> Pacer {
+    let rate_f = rate.to_f64()
+    let burst_f = burst.to_f64()
+    Pacer { rate: rate_f, burst: burst_f, tokens: burst_f, last_ns: now_ns }
+}
+
+pub fn Pacer.refill(mut p: Pacer, now_ns: u64) -> () {
+    if now_ns > p.last_ns {
+        let dt = (now_ns - p.last_ns).to_f64()
+        let next = p.tokens + dt * p.rate / 1_000_000_000.0
+        p.tokens = if next > p.burst { p.burst } else { next }
+        p.last_ns = now_ns
+    }
+}
+
+pub fn Pacer.try_take(mut p: Pacer, want: u64, now_ns: u64) -> u64 {
+    if want == 0 {
+        return 0
+    }
+    if p.rate <= 0.0 {
+        return want
+    }
+    p.refill(now_ns)
+    if p.tokens < 1.0 {
+        return 0
+    }
+    let avail = p.tokens.to_u64()
+    let n = if avail < want { avail } else { want }
+    p.tokens -= n.to_f64()
+    n
+}
+
+pub fn Pacer.take(mut p: Pacer, want: u64) -> u64 needs { std.sys.Clock } {
+    if want == 0 {
+        return 0
+    }
+    if p.rate <= 0.0 {
+        return want
+    }
+    loop {
+        let now = std.sys.Clock.now()
+        p.refill(now)
+        if p.tokens >= 1.0 {
+            let avail = p.tokens.to_u64()
+            let n = if avail < want { avail } else { want }
+            p.tokens -= n.to_f64()
+            return n
+        }
+        let need = (1.0 - p.tokens) / p.rate * 1_000_000_000.0
+        std.sys.Clock.sleep(std.time.nanos(need.to_u64() + 1000))
+    }
+}
+
+// ------------------------------------------------------------ plan builder
+
+pub struct PlanBuilder {
+    pub x: u32
+    pub y: u32
+    pub loop_play: bool
+    pub budget: u64
+    pub writer: PlanWriter
+    pub has_frame: bool
+    pub w: u32
+    pub h: u32
+    pub prev_rgb: Vec<u8>
+    pub prev_mask: Vec<u8>
+}
+
+pub fn PlanBuilder.new(x: u32, y: u32, loop_play: bool, budget: u64) -> PlanBuilder {
+    PlanBuilder {
+        x: x,
+        y: y,
+        loop_play: loop_play,
+        budget: budget,
+        writer: PlanWriter.new(),
+        has_frame: false,
+        w: 0,
+        h: 0,
+        prev_rgb: Vec.new<u8>(),
+        prev_mask: Vec.new<u8>(),
+    }
+}
+
+fn luma8(r: u8, g: u8, b: u8) -> u32 {
+    (r.to_u32() * 299 + g.to_u32() * 587 + b.to_u32() * 114) / 1000
+}
+
+fn push_entry(mut entries: std.bytes.Bytes, x: u16, y: u16, r: u8, g: u8, b: u8) {
+    entries.push_u16_le(x)
+    entries.push_u16_le(y)
+    entries.push_byte(r)
+    entries.push_byte(g)
+    entries.push_byte(b)
+    entries.push_byte(0)
+}
+
+pub fn PlanBuilder.add_frame(
+    mut b: PlanBuilder,
+    w: u32,
+    h: u32,
+    move rgb: Vec<u8>,
+    move mask: Vec<u8>,
+    delay_ms: u32,
+) -> () fails { BuildError } {
+    let n = w.to_u64() * h.to_u64()
+    if rgb.len() != n * 3 || mask.len() != n {
+        fail BuildError { code: 1 }
+    }
+    if b.x + w > WIDTH || b.y + h > HEIGHT {
+        fail BuildError { code: 2 }
+    }
+    let entries = std.bytes.Bytes.with_capacity(2048)
+    let wu = w.to_u64()
+    if !b.has_frame {
+        b.has_frame = true
+        b.w = w
+        b.h = h
+        for i in 0..n {
+            if mask[i] != 0 {
+                let o = i * 3
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+            }
+        }
+    } else {
+        if w != b.w || h != b.h {
+            fail BuildError { code: 1 }
+        }
+        if b.budget == 0 {
+            for i in 0..n {
+                if mask[i] != 0 {
+                    let o = i * 3
+                    let changed = if b.prev_mask[i] != 0 {
+                        rgb[o] != b.prev_rgb[o]
+                            || rgb[o + 1] != b.prev_rgb[o + 1]
+                            || rgb[o + 2] != b.prev_rgb[o + 2]
+                    } else {
+                        true
+                    }
+                    if changed {
+                        let x = b.x + (i % wu).to_u32()
+                        let y = b.y + (i / wu).to_u32()
+                        push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+                    }
+                }
+            }
+        } else {
+            let keys = Vec.with_capacity<u64>(1024)
+            for i in 0..n {
+                if mask[i] != 0 {
+                    let o = i * 3
+                    let prev_seen = b.prev_mask[i] != 0
+                    let changed = if prev_seen {
+                        rgb[o] != b.prev_rgb[o]
+                            || rgb[o + 1] != b.prev_rgb[o + 1]
+                            || rgb[o + 2] != b.prev_rgb[o + 2]
+                    } else {
+                        true
+                    }
+                    if changed {
+                        let score: u32 = if prev_seen {
+                            let a = luma8(rgb[o], rgb[o + 1], rgb[o + 2])
+                            let c = luma8(b.prev_rgb[o], b.prev_rgb[o + 1], b.prev_rgb[o + 2])
+                            if a >= c { a - c } else { c - a }
+                        } else {
+                            255
+                        }
+                        keys.push((score.to_u64() << 32) | i)
+                    }
+                }
+            }
+            keys.sort()
+            let start: u64 = if keys.len() > b.budget { keys.len() - b.budget } else { 0 }
+            for k in start..keys.len() {
+                let i = keys[k] & 0xffff_ffff
+                let o = i * 3
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+            }
+        }
+    }
+    b.writer.add_frame(delay_ms, entries)
+    b.prev_rgb = rgb
+    b.prev_mask = mask
+}
+
+pub fn PlanBuilder.finish(b: PlanBuilder) -> Vec<u8> fails { BuildError } {
+    if !b.has_frame {
+        fail BuildError { code: 3 }
+    }
+    b.writer.finish(b.loop_play)
+}
+
+// ------------------------------------------------------------------- media
+
+@derive(Copy)
+pub struct PlanOptions {
+    pub x: u32
+    pub y: u32
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub mono: bool
+    pub threshold: u8
+    pub budget: u64
+    pub loop_mode: u8
+}
+
+pub fn PlanOptions.default() -> PlanOptions {
+    PlanOptions {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        fps: 10,
+        mono: false,
+        threshold: 128,
+        budget: 0,
+        loop_mode: 0,
+    }
+}
+
+fn loop_choice(mode: u8, default_loop: bool) -> bool {
+    if mode == 1 {
+        true
+    } else if mode == 2 {
+        false
+    } else {
+        default_loop
+    }
+}
+
+fn resolve_size(sw: u32, sh: u32, width: u32, height: u32) -> (u32, u32) {
+    if width == 0 && height == 0 {
+        return (sw, sh)
+    }
+    if width == 0 {
+        let w = sw.to_u64() * height.to_u64() / sh.to_u64()
+        let ww = if w < 1 { 1 } else { w }
+        return (ww.to_u32(), height)
+    }
+    if height == 0 {
+        let h = sh.to_u64() * width.to_u64() / sw.to_u64()
+        let hh = if h < 1 { 1 } else { h }
+        return (width, hh.to_u32())
+    }
+    (width, height)
+}
+
+fn style_pixel(r: u8, g: u8, b: u8, opts: PlanOptions) -> (u8, u8, u8) {
+    if opts.mono {
+        let lum = (r.to_u32() * 299 + g.to_u32() * 587 + b.to_u32() * 114) / 1000
+        if lum >= opts.threshold.to_u32() {
+            (255, 255, 255)
+        } else {
+            (0, 0, 0)
+        }
+    } else {
+        (r, g, b)
+    }
+}
+
+fn convert_rgba(src: view image.Image, composite: bool, opts: PlanOptions) -> (Vec<u8>, Vec<u8>) {
+    let n = src.w.to_u64() * src.h.to_u64()
+    let rgb = Vec.with_capacity<u8>(n * 3)
+    let mask = Vec.with_capacity<u8>(n)
+    let px = src.pixels.view_of()
+    for i in 0..n {
+        let o = i * 4
+        let r8 = px[o]
+        let g8 = px[o + 1]
+        let b8 = px[o + 2]
+        let a8 = px[o + 3]
+        if composite {
+            let a = a8.to_u32()
+            let rr = (r8.to_u32() * a + BG_R.to_u32() * (255 - a) + 127) / 255
+            let gg = (g8.to_u32() * a + BG_G.to_u32() * (255 - a) + 127) / 255
+            let bb = (b8.to_u32() * a + BG_B.to_u32() * (255 - a) + 127) / 255
+            let (sr, sg, sb) = style_pixel(rr.to_u8(), gg.to_u8(), bb.to_u8(), opts)
+            rgb.push(sr)
+            rgb.push(sg)
+            rgb.push(sb)
+            mask.push(1)
+        } else {
+            if a8 > 0 {
+                mask.push(1)
+            } else {
+                mask.push(0)
+            }
+            let (sr, sg, sb) = style_pixel(r8, g8, b8, opts)
+            rgb.push(sr)
+            rgb.push(sg)
+            rgb.push(sb)
+        }
+    }
+    (rgb, mask)
+}
+
+fn process_rgb(raw: [u8], w: u32, h: u32, opts: PlanOptions) -> (Vec<u8>, Vec<u8>) {
+    let n = w.to_u64() * h.to_u64()
+    let rgb = Vec.with_capacity<u8>(n * 3)
+    let mask = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        let o = i * 3
+        let (sr, sg, sb) = style_pixel(raw[o], raw[o + 1], raw[o + 2], opts)
+        rgb.push(sr)
+        rgb.push(sg)
+        rgb.push(sb)
+        mask.push(1)
+    }
+    (rgb, mask)
+}
+
+fn decode_image(data: [u8]) -> image.Image fails { MediaError } {
+    let decoded = try { image.decode(data, image.Caps.default())? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 11 }
+        },
+    }
+    decoded
+}
+
+fn resample_media(src: view image.Image, tw: u32, th: u32) -> image.Image fails { MediaError } {
+    if src.w == tw && src.h == th {
+        return image.Image { w: tw, h: th, pixels: src.pixels.clone() }
+    }
+    let resized = try { image.resample(src, tw, th, image.Filter.Lanczos)? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 10 }
+        },
+    }
+    resized
+}
+
+fn plan_image(data: Vec<u8>, opts: PlanOptions) -> Vec<u8> fails { MediaError, BuildError } {
+    let img = decode_image(data.view_of())?
+    let (tw, th) = resolve_size(img.w, img.h, opts.width, opts.height)
+    let resized = resample_media(img, tw, th)?
+    let (rgb, mask) = convert_rgba(resized, false, opts)
+    let b = PlanBuilder.new(opts.x, opts.y, loop_choice(opts.loop_mode, false), opts.budget)
+    b.add_frame(tw, th, rgb, mask, 0)?
+    b.finish()?
+}
+
+fn plan_gif(data: Vec<u8>, opts: PlanOptions) -> Vec<u8> fails { MediaError, BuildError } {
+    let reader = try { image.gif_open(data.view_of(), image.Caps.default())? } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+            fail MediaError { code: 20 }
+        },
+    }
+    let src_w = reader.frame().w
+    let src_h = reader.frame().h
+    let (tw, th) = resolve_size(src_w, src_h, opts.width, opts.height)
+    let b = PlanBuilder.new(opts.x, opts.y, loop_choice(opts.loop_mode, true), opts.budget)
+    while true {
+        let next = try { image.gif_next(data.view_of(), mut reader)? } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                fail MediaError { code: 21 }
+            },
+        }
+        if next is .Some(frame) {
+            let resized = resample_media(reader.frame(), tw, th)?
+            let (rgb, mask) = convert_rgba(resized, true, opts)
+            let raw_delay = frame.delay_ms
+            let delay = if raw_delay == 0 || raw_delay <= 10 {
+                100
+            } else if raw_delay < 20 {
+                20
+            } else {
+                raw_delay
+            }
+            b.add_frame(tw, th, rgb, mask, delay)?
+        } else {
+            break
+        }
+    }
+    b.finish()?
+}
+
+fn is_video_name(path: str) -> bool {
+    path.ends_with(".mp4")
+        || path.ends_with(".webm")
+        || path.ends_with(".mov")
+        || path.ends_with(".mkv")
+        || path.ends_with(".avi")
+        || path.ends_with(".m4v")
+}
+
+fn is_gif_name(path: str) -> bool {
+    path.ends_with(".gif") || path.ends_with(".GIF")
+}
+
+fn is_gif_data(data: [u8]) -> bool {
+    data.len() >= 3 && data[0] == 71 && data[1] == 73 && data[2] == 70
+}
+
+fn probe_video_size(path: str) -> (u32, u32) needs { std.sys.Process } fails { MediaError, std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("ffprobe")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-select_streams")
+    std.sys.arg(mut cmd, "v:0")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "stream=width,height")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "csv=p=0")
+    std.sys.arg(mut cmd, path)
+    let out = std.sys.Process.run(cmd)?
+    let lines = out.stdout.lines()
+    if lines.len() == 0 {
+        fail MediaError { code: 30 }
+    }
+    let parts = lines[0].trim().split(",")
+    if parts.len() < 2 {
+        fail MediaError { code: 31 }
+    }
+    let sw = std.num.parse_u64(parts[0].trim()) ?? 0
+    let sh = std.num.parse_u64(parts[1].trim()) ?? 0
+    if sw == 0 || sh == 0 {
+        fail MediaError { code: 32 }
+    }
+    (sw.to_u32(), sh.to_u32())
+}
+
+fn plan_video(
+    path: str,
+    opts: PlanOptions,
+) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { MediaError, std.sys.IoError, std.sys.Nonzero, BuildError } {
+    let (sw, sh) = probe_video_size(path)?
+    let (tw, th) = resolve_size(sw, sh, opts.width, opts.height)
+    let fps = if opts.fps == 0 { 10 } else { opts.fps }
+    let stamp = std.sys.Clock.now()
+    let tmp = "/tmp/pplab-video-$stamp.rgb"
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-nostdin")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, path)
+    std.sys.arg(mut cmd, "-an")
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, "fps=$fps,scale=$tw:$th:flags=lanczos")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "rawvideo")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "rgb24")
+    std.sys.arg(mut cmd, tmp)
+    let _run = std.sys.Process.run(cmd)?
+    let data = std.sys.Fs.read(tmp)?
+    let _removed = std.sys.Fs.remove(tmp) ?? ()
+    let frame_bytes = tw.to_u64() * th.to_u64() * 3
+    if frame_bytes == 0 {
+        fail MediaError { code: 33 }
+    }
+    let delay = if fps > 0 {
+        let d = 1000 / fps
+        if d < 1 { 1 } else { d }
+    } else {
+        100
+    }
+    let b = PlanBuilder.new(opts.x, opts.y, loop_choice(opts.loop_mode, true), opts.budget)
+    let total = data.len() / frame_bytes
+    let offset: u64 = 0
+    for _fi in 0..total {
+        let raw = data[offset..offset + frame_bytes]
+        let (rgb, mask) = process_rgb(raw, tw, th, opts)
+        b.add_frame(tw, th, rgb, mask, delay)?
+        offset += frame_bytes
+    }
+    b.finish()?
+}
+
+pub fn plan_from_file(
+    path: str,
+    opts: PlanOptions,
+) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { MediaError, std.sys.IoError, std.sys.Nonzero, BuildError } {
+    if is_video_name(path) {
+        return plan_video(path, opts)?
+    }
+    let data = std.sys.Fs.read(path)?
+    if is_gif_name(path) || is_gif_data(data.view_of()) {
+        return plan_gif(data, opts)?
+    }
+    plan_image(data, opts)?
+}
+
+// ------------------------------------------------------------------ server
+
+@derive(std.Json, Copy)
+pub struct ConfigJson {
+    pub width: u32,
+    pub height: u32,
+    pub rate: u64,
+}
+
+@derive(std.Json)
+pub struct PlanJson {
+    pub name: str,
+    pub frames: u64,
+    pub duration_ms: u64,
+    pub total_pixels: u64,
+    pub avg_px_per_s: u64,
+    pub peak_frame_px_per_s: u64,
+    pub loop_play: bool,
+    pub budget_ok: bool,
+}
+
+@derive(std.Json)
+pub struct PlansJson {
+    pub plans: Vec<PlanJson>,
+}
+
+pub struct CanvasState {
+    pub pixels: Vec<u8>,
+    pub pending: Vec<u8>,
+    pub seq: u64,
+    pub epoch_seq: u64,
+    pub hist_seq: Vec<u64>,
+    pub hist_data: Vec<Vec<u8>>,
+    pub total_pixels: u64,
+}
+
+pub fn CanvasState.new() -> CanvasState {
+    let count = WIDTH.to_u64() * HEIGHT.to_u64()
+    let pixels = Vec.with_capacity<u8>(count * 3)
+    for _i in 0..count {
+        pixels.push(BG_R)
+        pixels.push(BG_G)
+        pixels.push(BG_B)
+    }
+    let hist_seq = Vec.with_capacity<u64>(256)
+    let hist_data = Vec.with_capacity<Vec<u8>>(256)
+    for _i in 0..256 {
+        hist_seq.push(0)
+        hist_data.push(Vec.new<u8>())
+    }
+    CanvasState {
+        pixels: pixels,
+        pending: Vec.new<u8>(),
+        seq: 1,
+        epoch_seq: 1,
+        hist_seq: hist_seq,
+        hist_data: hist_data,
+        total_pixels: 0,
+    }
+}
+
+fn push_u64_le(mut b: std.bytes.Bytes, v: u64) {
+    for i in 0..8 {
+        b.push_byte(((v >> (i * 8)) & 0xff).to_u8())
+    }
+}
+
+fn apply_pixel(mut state: CanvasState, x: u32, y: u32, r: u8, g: u8, b: u8) {
+    if x >= WIDTH || y >= HEIGHT {
+        return
+    }
+    let idx = y.to_u64() * WIDTH.to_u64() + x.to_u64()
+    let o = idx * 3
+    state.pixels[o] = r
+    state.pixels[o + 1] = g
+    state.pixels[o + 2] = b
+    state.pending.push(((idx >> 16) & 0xff).to_u8())
+    state.pending.push(((idx >> 8) & 0xff).to_u8())
+    state.pending.push((idx & 0xff).to_u8())
+    state.pending.push(r)
+    state.pending.push(g)
+    state.pending.push(b)
+    state.total_pixels += 1
+}
+
+fn apply_records7(mut state: CanvasState, data: [u8]) -> u64 {
+    let n = data.len() / 7
+    for i in 0..n {
+        let o = i * 7
+        let x = data[o].to_u32() | (data[o + 1].to_u32() << 8)
+        let y = data[o + 2].to_u32() | (data[o + 3].to_u32() << 8)
+        apply_pixel(mut state, x, y, data[o + 4], data[o + 5], data[o + 6])
+    }
+    n
+}
+
+fn apply_plan_frame(mut state: CanvasState, data: [u8], frame: PxFrame, from: u64, count: u64) {
+    for k in from..from + count {
+        let px = pixel_of(data, frame, k)
+        apply_pixel(mut state, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
+    }
+}
+
+fn flush(mut state: CanvasState) {
+    if state.pending.len() == 0 {
+        return
+    }
+    state.seq += 1
+    let data = std.mem.take(mut state.pending)
+    let slot = state.seq % 256
+    state.hist_seq[slot] = state.seq
+    state.hist_data[slot] = data
+}
+
+fn reset_state(mut state: CanvasState) {
+    let count = WIDTH.to_u64() * HEIGHT.to_u64()
+    for i in 0..count {
+        let o = i * 3
+        state.pixels[o] = BG_R
+        state.pixels[o + 1] = BG_G
+        state.pixels[o + 2] = BG_B
+    }
+    state.pending.clear()
+    state.total_pixels = 0
+    state.seq += 1
+    state.epoch_seq = state.seq
+    for i in 0..256 {
+        state.hist_seq[i] = 0
+    }
+}
+
+fn snapshot_rgb(state: CanvasState) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(state.pixels.len() + 8)
+    push_u64_le(mut out, state.seq)
+    out.push_bytes(state.pixels.view_of())
+    out.into_vec()
+}
+
+fn diffs_frame(state: CanvasState, since: u64) -> Vec<u8> {
+    let oldest: u64 = if state.seq >= 256 { state.seq - 255 } else { 1 }
+    let need_reset = since > state.seq || since < state.epoch_seq || (since < state.seq && since + 1 < oldest)
+    let out = std.bytes.Bytes.with_capacity(256)
+    if need_reset {
+        out.push_byte(1)
+        push_u64_le(mut out, state.seq)
+        return out.into_vec()
+    }
+    out.push_byte(0)
+    push_u64_le(mut out, state.seq)
+    if since < state.seq {
+        let start = since + 1
+        for k in start..=state.seq {
+            let slot = k % 256
+            if state.hist_seq[slot] == k {
+                out.push_bytes(state.hist_data[slot].view_of())
+            }
+        }
+    }
+    out.into_vec()
+}
+
+pub struct Player {
+    pub active: bool,
+    pub loop_play: bool,
+    pub plan: Plan,
+    pub pacer: Pacer,
+    pub due_ns: u64,
+    pub frame_index: u64,
+    pub next_pixel: u64,
+}
+
+pub fn Player.new() -> Player {
+    Player {
+        active: false,
+        loop_play: false,
+        plan: Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false },
+        pacer: Pacer.new(0, 1, 0),
+        due_ns: 0,
+        frame_index: 0,
+        next_pixel: 0,
+    }
+}
+
+pub fn Player.start(mut p: Player, move plan: Plan, loop_play: bool, rate: u64, burst: u64, now_ns: u64) -> () {
+    let duration = plan.duration_ms()
+    p.active = true
+    p.loop_play = loop_play && duration > 0
+    p.plan = plan
+    p.pacer = Pacer.new(rate, burst, now_ns)
+    p.due_ns = now_ns
+    p.frame_index = 0
+    p.next_pixel = 0
+}
+
+fn tick_player(mut p: Player, mut state: CanvasState, now_ns: u64) {
+    if !p.active {
+        return
+    }
+    let total = p.plan.frame_count()
+    if total == 0 {
+        p.active = false
+        return
+    }
+    let frame = p.plan.frame(p.frame_index)
+    if p.next_pixel == 0 && now_ns < p.due_ns {
+        return
+    }
+    let remaining = frame.count - p.next_pixel
+    let got = p.pacer.try_take(remaining, now_ns)
+    if got == 0 {
+        return
+    }
+    apply_plan_frame(mut state, p.plan.data.view_of(), frame, p.next_pixel, got)
+    p.next_pixel += got
+    if p.next_pixel >= frame.count {
+        p.due_ns += frame.delay_ms.to_u64() * 1_000_000
+        p.next_pixel = 0
+        p.frame_index += 1
+        if p.frame_index >= total {
+            if !p.loop_play {
+                p.active = false
+                return
+            }
+            p.frame_index = 0
+        }
+    }
+}
+
+fn is_safe_plan_name(name: str) -> bool {
+    if !name.ends_with(".pxpl") || name.len() < 6 {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 48 && c <= 57)
+            || (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || c == 46
+            || c == 95
+            || c == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn plans_json(plans_dir: str) -> str needs { std.sys.Fs } {
+    let items = Vec.with_capacity<PlanJson>(8)
+    let entries = std.sys.Fs.list(plans_dir) ?? Vec.new<std.sys.DirEntry>()
+    for entry in entries {
+        if is_safe_plan_name(entry.name) {
+            let path = "${plans_dir}/${entry.name}"
+            let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+            let result = try parse(move data)
+            let maybe = result.ok()
+            if maybe is .Some(plan) {
+                let s = summarize(plan)
+                items.push(PlanJson {
+                    name: entry.name.clone(),
+                    frames: s.frames,
+                    duration_ms: s.duration_ms,
+                    total_pixels: s.total_pixels,
+                    avg_px_per_s: s.avg_px_per_s,
+                    peak_frame_px_per_s: s.peak_frame_px_per_s,
+                    loop_play: plan.loop_play,
+                    budget_ok: s.budget_ok,
+                })
+            }
+        }
+    }
+    std.json.encode(PlansJson { plans: items })
+}
+
+fn owned_str(data: [u8], start: u64, end: u64) -> str {
+    let v = Vec.with_capacity<u8>(end - start)
+    for i in start..end {
+        v.push(data[i])
+    }
+    std.text.from_utf8(v) ?? ""
+}
+
+fn find_header_end(data: [u8]) -> Option<u64> {
+    if data.len() < 4 {
+        return .None
+    }
+    for i in 0..(data.len() - 3) {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return .Some(i + 4)
+        }
+    }
+    .None
+}
+
+fn find_crlf(data: [u8], from: u64) -> Option<u64> {
+    if data.len() < 2 || from + 1 >= data.len() {
+        return .None
+    }
+    for i in from..(data.len() - 1) {
+        if data[i] == 13 && data[i + 1] == 10 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub struct Request {
+    pub is_get: bool,
+    pub is_post: bool,
+    pub path: str,
+    pub query: str,
+    pub body: Vec<u8>,
+}
+
+fn read_request(fd: std.os.Fd) -> Option<Request> needs { std.os.Libc } fails { std.os.Errno } {
+    let buf = std.bytes.Bytes.with_capacity(2048)
+    let chunk: [u8; 4096] = [0; 4096]
+    let head_end: u64 = 0
+    let have = false
+    while !have {
+        let n = std.os.recv(fd, mut chunk)?
+        if n == 0 {
+            return .None
+        }
+        for i in 0..n {
+            buf.push_byte(chunk[i])
+        }
+        let maybe = find_header_end(buf.view_of())
+        if maybe is .Some(v) {
+            head_end = v
+            have = true
+        }
+        if !have && buf.len() > 65536 {
+            return .None
+        }
+    }
+    let data = buf.view_of()
+    let maybe_line = find_crlf(data, 0)
+    if maybe_line is .None {
+        return .None
+    }
+    let line_end = maybe_line ?? 0
+    if line_end < 4 {
+        return .None
+    }
+    let is_get = data[0] == 71 && data[1] == 69 && data[2] == 84 && data[3] == 32
+    let is_post = data[0] == 80 && data[1] == 79 && data[2] == 83 && data[3] == 84
+    if !is_get && !is_post {
+        return .None
+    }
+    let s1: u64 = 0
+    let s2: u64 = 0
+    for i in 0..line_end {
+        if data[i] == 32 {
+            if s1 == 0 {
+                s1 = i
+            } else if s2 == 0 {
+                s2 = i
+            }
+        }
+    }
+    if s1 == 0 || s2 <= s1 {
+        return .None
+    }
+    let target_start = s1 + 1
+    let target_end = s2
+    let qpos: u64 = 0
+    let has_q = false
+    for i in target_start..target_end {
+        if data[i] == 63 && !has_q {
+            qpos = i
+            has_q = true
+        }
+    }
+    let path = if has_q {
+        owned_str(data, target_start, qpos)
+    } else {
+        owned_str(data, target_start, target_end)
+    }
+    let query = if has_q {
+        owned_str(data, qpos + 1, target_end)
+    } else {
+        ""
+    }
+    let head_vec = Vec.with_capacity<u8>(head_end)
+    for i in 0..head_end {
+        head_vec.push(data[i])
+    }
+    let head_str = std.text.from_utf8(head_vec) ?? ""
+    let cl: u64 = 0
+    let head_lines = head_str.lines()
+    for line in head_lines {
+        if line.starts_with("Content-Length:") {
+            let tail = line[15..].trim()
+            cl = std.num.parse_u64(tail) ?? 0
+            if cl > 67_108_864 {
+                return .None
+            }
+        }
+    }
+    let body = Vec.with_capacity<u8>(cl)
+    let have_body = buf.len() - head_end
+    let take = if have_body < cl { have_body } else { cl }
+    for i in 0..take {
+        body.push(data[head_end + i])
+    }
+    while body.len() < cl {
+        let n = std.os.recv(fd, mut chunk)?
+        if n == 0 {
+            break
+        }
+        for i in 0..n {
+            if body.len() < cl {
+                body.push(chunk[i])
+            }
+        }
+    }
+    .Some(Request { is_get: is_get, is_post: is_post, path: path, query: query, body: body })
+}
+
+fn query_get(query: str, key: str) -> Option<str> {
+    let n = query.len()
+    if n == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < n {
+        let start = i
+        while i < n && query.byte(i) != 38 {
+            i += 1
+        }
+        let end = i
+        let klen = key.len()
+        if end >= start + klen + 1 {
+            let matched = true
+            for j in 0..klen {
+                if query.byte(start + j) != key.byte(j) {
+                    matched = false
+                }
+            }
+            if matched && query.byte(start + klen) == 61 {
+                let vstart = start + klen + 1
+                let v = Vec.with_capacity<u8>(end - vstart)
+                for j in vstart..end {
+                    v.push(query.byte(j))
+                }
+                return .Some(std.text.from_utf8(v) ?? "")
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn query_u64(query: str, key: str, fallback: u64) -> u64 {
+    let maybe = query_get(query, key)
+    if maybe is .Some(v) {
+        std.num.parse_u64(v) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+fn status_text(code: u16) -> str {
+    if code == 200 {
+        "OK"
+    } else if code == 400 {
+        "Bad Request"
+    } else if code == 404 {
+        "Not Found"
+    } else {
+        "OK"
+    }
+}
+
+fn send_body(fd: std.os.Fd, status: u16, ctype: str, body: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let head = std.bytes.Bytes.with_capacity(160)
+    head.push_str("HTTP/1.1 ")
+    head.push_u64(status.to_u64())
+    head.push_str(" ")
+    head.push_str(status_text(status))
+    head.push_str("\r\nContent-Type: ")
+    head.push_str(ctype)
+    head.push_str("\r\nContent-Length: ")
+    head.push_u64(body.len())
+    head.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    std.os.send_all(fd, head.view_of())?
+    if body.len() > 0 {
+        std.os.send_all(fd, body)?
+    }
+}
+
+fn send_json(fd: std.os.Fd, status: u16, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let payload = std.bytes.of_str(text)
+    send_body(fd, status, "application/json; charset=utf-8", payload.view_of())?
+}
+
+fn send_text(fd: std.os.Fd, status: u16, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let payload = std.bytes.of_str(text)
+    send_body(fd, status, "text/plain; charset=utf-8", payload.view_of())?
+}
+
+fn serve_index(fd: std.os.Fd, web_dir: str) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let path = "${web_dir}/index.html"
+    let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    if data.len() == 0 {
+        send_text(fd, 404, "not found")?
+        return
+    }
+    send_body(fd, 200, "text/html; charset=utf-8", data.view_of())?
+}
+
+fn handle_conn(
+    fd: std.os.Fd,
+    cfg: ServerConfig,
+    mut state: CanvasState,
+    mut player: Player,
+    now_ns: u64,
+) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let maybe_req = read_request(fd)?
+    let .Some(req) = maybe_req else { return }
+    if req.is_post {
+        if req.path == "/api/plan" {
+            let maybe_name = query_get(req.query, "name")
+            if maybe_name is .None {
+                send_text(fd, 400, "missing name")?
+                return
+            }
+            let name = maybe_name ?? ""
+            if !is_safe_plan_name(name) {
+                send_text(fd, 400, "bad plan name")?
+                return
+            }
+            let result = try parse(req.body.clone())
+            let maybe_plan = result.ok()
+            if maybe_plan is .None {
+                send_text(fd, 400, "invalid plan")?
+                return
+            }
+            let path = "${cfg.plans_dir}/$name"
+            std.sys.Fs.write(path, req.body)?
+            send_text(fd, 200, "ok")?
+            return
+        }
+        if req.path == "/api/play" {
+            let maybe_name = query_get(req.query, "name")
+            if maybe_name is .None {
+                send_text(fd, 400, "missing name")?
+                return
+            }
+            let name = maybe_name ?? ""
+            if !is_safe_plan_name(name) {
+                send_text(fd, 400, "bad plan name")?
+                return
+            }
+            let path = "${cfg.plans_dir}/$name"
+            let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
+            let result = try parse(move data)
+            let maybe_plan = result.ok()
+            if maybe_plan is .None {
+                send_text(fd, 404, "plan not found or invalid")?
+                return
+            }
+            let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
+            let loop_default = plan.loop_play
+            let maybe_loop = query_get(req.query, "loop")
+            let loop_play = if maybe_loop is .Some(v) {
+                let lv = maybe_loop ?? "0"
+                lv == "1" || lv == "true"
+            } else {
+                loop_default
+            }
+            let rate = query_u64(req.query, "rate", RATE)
+            player.start(move plan, loop_play, rate, BURST, now_ns)
+            send_text(fd, 200, "ok")?
+            return
+        }
+        if req.path == "/api/stop" {
+            player.active = false
+            send_text(fd, 200, "ok")?
+            return
+        }
+        if req.path == "/api/reset" {
+            player.active = false
+            reset_state(mut state)
+            send_text(fd, 200, "ok")?
+            return
+        }
+        if req.path == "/api/ingest" {
+            let _applied = apply_records7(mut state, req.body.view_of())
+            send_text(fd, 200, "ok")?
+            return
+        }
+        send_text(fd, 404, "not found")?
+        return
+    }
+    if req.path == "/" || req.path == "/index.html" {
+        serve_index(fd, cfg.web_dir)?
+        return
+    }
+    if req.path == "/api/config" {
+        send_json(fd, 200, std.json.encode(ConfigJson { width: WIDTH, height: HEIGHT, rate: RATE }))?
+        return
+    }
+    if req.path == "/api/canvas.rgb" {
+        let snap = snapshot_rgb(state)
+        send_body(fd, 200, "application/octet-stream", snap.view_of())?
+        return
+    }
+    if req.path == "/api/diffs" {
+        let since = query_u64(req.query, "since", 0)
+        let body = diffs_frame(state, since)
+        send_body(fd, 200, "application/octet-stream", body.view_of())?
+        return
+    }
+    if req.path == "/api/plans" {
+        send_json(fd, 200, plans_json(cfg.plans_dir))?
+        return
+    }
+    send_text(fd, 404, "not found")?
+}
+
+fn drain_udp(mut state: CanvasState, fd: std.os.Fd) needs { std.os.Libc } {
+    let buf: [u8; 65535] = [0; 65535]
+    while true {
+        let result = try std.os.recv_from_slice(fd, mut buf)
+        let maybe = result.ok()
+        if maybe is .Some(info) {
+            let n = info.len
+            let _applied = apply_records7(mut state, buf[0..n])
+        } else {
+            break
+        }
+    }
+}
+
+pub struct ServerConfig {
+    pub port: u16,
+    pub udp_port: u16,
+    pub plans_dir: str,
+    pub web_dir: str,
+}
+
+pub fn run_server(cfg: ServerConfig) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let exists = std.sys.Fs.exists(cfg.plans_dir) ?? false
+    if !exists {
+        let _created = std.sys.Fs.create_dir(cfg.plans_dir) ?? ()
+    }
+    let listener = std.os.tcp_listen(0x7f000001, cfg.port, 64)?
+    defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener)?
+    let udp_raw = std.os.socket_of(std.os.SOCK_DGRAM)?
+    let udp_fd = std.os.from_raw(udp_raw)
+    defer std.os.close_quiet(move udp_fd)
+    let udp_sa = std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: 0x7f000001 }, cfg.udp_port)
+    std.os.bind(udp_fd, udp_sa)?
+    std.os.set_nonblocking(udp_fd)?
+    let state = CanvasState.new()
+    let player = Player.new()
+    let plans = cfg.plans_dir.clone()
+    std.sys.Stdio.eprintln("Pixelpings Lab: http://127.0.0.1:${cfg.port}/")
+    std.sys.Stdio.eprintln("  canvas ${WIDTH}x${HEIGHT}, rate ${RATE} px/s, burst ${BURST}")
+    std.sys.Stdio.eprintln("  UDP ingest: 127.0.0.1:${cfg.udp_port}")
+    std.sys.Stdio.eprintln("  plans dir: $plans")
+    std.sys.Stdio.eprintln("Ctrl-C to stop.")
+    let last_flush = std.sys.Clock.now()
+    while true {
+        let now = std.sys.Clock.now()
+        drain_udp(mut state, udp_fd)
+        loop {
+            let client = try { std.os.accept_nonblocking(listener)? } catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN {
+                        break
+                    } else {
+                        fail std.os.Errno { code: code }
+                    }
+                },
+            }
+            let client_raw = client.borrow().raw_fd()
+            let _ = std.os.fcntl_nonblocking(client_raw, false) ?? ()
+            let _handled = try { handle_conn(client, cfg, mut state, mut player, now)? } catch {
+                std.os.Errno { code } => {
+                    std.sys.Stdio.eprintln("pplab: connection error (errno $code)")
+                },
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("pplab: connection IO error")
+                },
+            }
+            std.os.close_quiet(move client)
+        }
+        tick_player(mut player, mut state, std.sys.Clock.now())
+        let now2 = std.sys.Clock.now()
+        if now2 >= last_flush + 40_000_000 {
+            flush(mut state)
+            last_flush = now2
+        }
+        std.sys.Clock.sleep(std.time.nanos(2_000_000))
+    }
+    0
+}
+
+// ------------------------------------------------------------------ sender
+
+@derive(Copy)
+struct SendOptions {
+    icmp: bool
+    udp: bool
+    udp_addr: std.sys.SocketAddr
+    rate: u64
+    burst: u64
+    passes: u64
+}
+
+fn parse_send_options(args: Vec<str>, start: u64, plan_loop: bool) -> SendOptions {
+    let use_icmp = false
+    let use_udp = false
+    let udp_addr = std.sys.SocketAddr.localhost(9999)
+    let rate: u64 = 45000
+    let burst: u64 = 48000
+    let passes: u64 = if plan_loop { 0 } else { 1 }
+    let i: u64 = start
+    while i < args.len() {
+        if args[i] == "--icmp6" {
+            use_icmp = true
+        } else if args[i] == "--udp" {
+            use_udp = true
+            i += 1
+            if i < args.len() {
+                udp_addr = std.sys.SocketAddr.parse(args[i]) ?? std.sys.SocketAddr.localhost(9999)
+            }
+        } else if args[i] == "--rate" {
+            i += 1
+            if i < args.len() {
+                rate = std.num.parse_u64(args[i]) ?? rate
+            }
+        } else if args[i] == "--burst" {
+            i += 1
+            if i < args.len() {
+                burst = std.num.parse_u64(args[i]) ?? burst
+            }
+        } else if args[i] == "--loop" {
+            passes = 0
+        } else if args[i] == "--once" {
+            passes = 1
+        } else if args[i] == "--passes" {
+            i += 1
+            if i < args.len() {
+                passes = std.num.parse_u64(args[i]) ?? passes
+            }
+        }
+        i += 1
+    }
+    SendOptions { icmp: use_icmp, udp: use_udp, udp_addr: udp_addr, rate: rate, burst: burst, passes: passes }
+}
+
+fn open_icmp() -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = std.os.Libc.socket(std.os.AF_INET6, std.os.SOCK_DGRAM | std.os.SOCK_CLOEXEC, 58)?
+    std.os.from_raw(raw)
+}
+
+fn open_udp() -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = std.os.socket_of(std.os.SOCK_DGRAM)?
+    std.os.from_raw(raw)
+}
+
+fn send_icmp_pixel(fd: std.os.Fd, x: u16, y: u16, r: u8, g: u8, b: u8) -> bool needs { std.os.Libc } {
+    let maybe = pixel_octets(x, y, r, g, b, 2560, 1440)
+    if maybe is .Some(addr) {
+        let ip = std.sys.Ipv6Addr.from_octets(addr)
+        let sa = std.sys.SocketAddr.v6(ip, 0)
+        let pkt: [u8; 8] = [128, 0, 0, 0, 0x50, 0x50, 0, 1]
+        let _ = std.os.send_to(fd, sa, pkt) ?? 0
+        true
+    } else {
+        false
+    }
+}
+
+fn report(sent: u64, skipped: u64, start: u64, now: u64) needs { std.sys.Stdio } {
+    let elapsed_ns = now - start
+    let elapsed_ms = elapsed_ns / 1_000_000
+    let pps = if elapsed_ns > 0 { sent * 1_000_000_000 / elapsed_ns } else { 0 }
+    std.sys.Stdio.eprintln("pplab: $sent px sent ($skipped skipped), $pps px/s, $elapsed_ms ms")
+}
+
+fn play_icmp(plan: Plan, opts: SendOptions, fd: std.os.Fd) -> u64 needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+    let start = std.sys.Clock.now()
+    let due = start
+    let pacer = Pacer.new(opts.rate, opts.burst, start)
+    let sent: u64 = 0
+    let skipped: u64 = 0
+    let passes_done: u64 = 0
+    let next_report = start + 1_000_000_000
+    let total_frames = plan.frame_count()
+    while opts.passes == 0 || passes_done < opts.passes {
+        for fi in 0..total_frames {
+            let frame = plan.frame(fi)
+            let now = std.sys.Clock.now()
+            if now < due {
+                std.sys.Clock.sleep(std.time.nanos(due - now))
+            }
+            let idx: u64 = 0
+            while idx < frame.count {
+                let want = pacer.take(frame.count - idx)
+                if want == 0 {
+                    break
+                }
+                let target = idx + want
+                while idx < target {
+                    let px = pixel_of(plan.data.view_of(), frame, idx)
+                    if send_icmp_pixel(fd, px.x, px.y, px.r, px.g, px.b) {
+                        sent += 1
+                    } else {
+                        skipped += 1
+                    }
+                    idx += 1
+                }
+            }
+            due += frame.delay_ms.to_u64() * 1_000_000
+            let now2 = std.sys.Clock.now()
+            if now2 >= next_report {
+                report(sent, skipped, start, now2)
+                next_report = now2 + 1_000_000_000
+            }
+        }
+        passes_done += 1
+    }
+    report(sent, skipped, start, std.sys.Clock.now())
+    sent
+}
+
+fn play_udp(plan: Plan, opts: SendOptions, fd: std.os.Fd) -> u64 needs { std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+    let start = std.sys.Clock.now()
+    let due = start
+    let pacer = Pacer.new(opts.rate, opts.burst, start)
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let sent: u64 = 0
+    let skipped: u64 = 0
+    let in_buf: u64 = 0
+    let passes_done: u64 = 0
+    let next_report = start + 1_000_000_000
+    let total_frames = plan.frame_count()
+    while opts.passes == 0 || passes_done < opts.passes {
+        for fi in 0..total_frames {
+            let frame = plan.frame(fi)
+            let now = std.sys.Clock.now()
+            if now < due {
+                std.sys.Clock.sleep(std.time.nanos(due - now))
+            }
+            let idx: u64 = 0
+            while idx < frame.count {
+                let want = pacer.take(frame.count - idx)
+                if want == 0 {
+                    break
+                }
+                let target = idx + want
+                while idx < target {
+                    let px = pixel_of(plan.data.view_of(), frame, idx)
+                    if px.x < 2560 && px.y < 1440 {
+                        buf.push_u16_le(px.x)
+                        buf.push_u16_le(px.y)
+                        buf.push_byte(px.r)
+                        buf.push_byte(px.g)
+                        buf.push_byte(px.b)
+                        in_buf += 1
+                        sent += 1
+                        if in_buf >= 512 {
+                            let _ = std.os.send_to(fd, opts.udp_addr, buf.view_of()) ?? 0
+                            buf.clear()
+                            in_buf = 0
+                        }
+                    } else {
+                        skipped += 1
+                    }
+                    idx += 1
+                }
+            }
+            if in_buf > 0 {
+                let _ = std.os.send_to(fd, opts.udp_addr, buf.view_of()) ?? 0
+                buf.clear()
+                in_buf = 0
+            }
+            due += frame.delay_ms.to_u64() * 1_000_000
+            let now2 = std.sys.Clock.now()
+            if now2 >= next_report {
+                report(sent, skipped, start, now2)
+                next_report = now2 + 1_000_000_000
+            }
+        }
+        passes_done += 1
+    }
+    report(sent, skipped, start, std.sys.Clock.now())
+    sent
+}
+
+pub fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, PlanError } {
+    if args.len() < 3 {
+        usage()
+        return 1
+    }
+    let data = std.sys.Fs.read(args[1])?
+    let plan = parse(move data)?
+    let opts = parse_send_options(args, 2, plan.loop_play)
+    if opts.icmp == opts.udp {
+        std.sys.Stdio.eprintln("pplab: choose exactly one of --icmp6 or --udp host:port")
+        return 1
+    }
+    if opts.icmp {
+        let fd = open_icmp()?
+        defer std.os.close_quiet(move fd)
+        let _ = play_icmp(plan, opts, fd)
+    } else {
+        let fd = open_udp()?
+        defer std.os.close_quiet(move fd)
+        let _ = play_udp(plan, opts, fd)
+    }
+    0
+}
+
+fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, PlanError } {
+    if args.len() < 3 {
+        usage()
+        return 1
+    }
+    let data = std.sys.Fs.read(args[1])?
+    let plan = parse(move data)?
+    let interval_arg: u64 = 30
+    let use_region = false
+    let rx0: u32 = 0
+    let ry0: u32 = 0
+    let rx1: u32 = 0
+    let ry1: u32 = 0
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--interval" {
+            i += 1
+            if i < args.len() {
+                interval_arg = std.num.parse_u64(args[i]) ?? interval_arg
+            }
+        } else if args[i] == "--region" {
+            i += 1
+            if i < args.len() {
+                let parts = args[i].split(",")
+                if parts.len() != 4 {
+                    std.sys.Stdio.eprintln("pplab: --region needs x,y,w,h")
+                    return 1
+                }
+                let x = std.num.parse_u64(parts[0]) ?? 0
+                let y = std.num.parse_u64(parts[1]) ?? 0
+                let w = std.num.parse_u64(parts[2]) ?? 0
+                let h = std.num.parse_u64(parts[3]) ?? 0
+                if w == 0 || h == 0 || x + w > WIDTH.to_u64() || y + h > HEIGHT.to_u64() {
+                    std.sys.Stdio.eprintln("pplab: --region is outside the canvas")
+                    return 1
+                }
+                rx0 = x.to_u32()
+                ry0 = y.to_u32()
+                rx1 = (x + w).to_u32()
+                ry1 = (y + h).to_u32()
+                use_region = true
+            }
+        }
+        i += 1
+    }
+    let src = plan.frame(0)
+    if src.count == 0 {
+        std.sys.Stdio.eprintln("pplab: plan frame 0 is empty")
+        return 1
+    }
+    if !use_region {
+        let minx: u32 = WIDTH
+        let miny: u32 = HEIGHT
+        let maxx: u32 = 0
+        let maxy: u32 = 0
+        for k in 0..src.count {
+            let px = pixel_of(plan.data.view_of(), src, k)
+            let x = px.x.to_u32()
+            let y = px.y.to_u32()
+            if x < minx {
+                minx = x
+            }
+            if y < miny {
+                miny = y
+            }
+            if x > maxx {
+                maxx = x
+            }
+            if y > maxy {
+                maxy = y
+            }
+        }
+        rx0 = minx
+        ry0 = miny
+        rx1 = maxx + 1
+        ry1 = maxy + 1
+    }
+    let entries = std.bytes.Bytes.with_capacity(1024)
+    for k in 0..src.count {
+        let px = pixel_of(plan.data.view_of(), src, k)
+        let x = px.x.to_u32()
+        let y = px.y.to_u32()
+        if x >= rx0 && x < rx1 && y >= ry0 && y < ry1 {
+            push_entry(mut entries, px.x, px.y, px.r, px.g, px.b)
+        }
+    }
+    if entries.len() == 0 {
+        std.sys.Stdio.eprintln("pplab: no frame-0 pixels inside the region")
+        return 1
+    }
+    let interval = if interval_arg == 0 { 1 } else { interval_arg }
+    let ms64 = interval * 1000
+    let ms_clamped = if ms64 > 4_000_000_000 { 4_000_000_000 } else { ms64 }
+    let w = PlanWriter.new()
+    w.add_frame(ms_clamped.to_u32(), entries)
+    let bytes = w.finish(true)
+    let keep_plan = parse(move bytes)?
+    let opts = parse_send_options(args, 2, true)
+    if opts.icmp == opts.udp {
+        std.sys.Stdio.eprintln("pplab: choose exactly one of --icmp6 or --udp host:port")
+        return 1
+    }
+    std.sys.Stdio.eprintln("pplab: keeping ${keep_plan.frame(0).count} px in (${rx0},${ry0})..(${rx1},${ry1}) every ${interval}s (no HTTP)")
+    if opts.icmp {
+        let fd = open_icmp()?
+        defer std.os.close_quiet(move fd)
+        let _ = play_icmp(keep_plan, opts, fd)
+    } else {
+        let fd = open_udp()?
+        defer std.os.close_quiet(move fd)
+        let _ = play_udp(keep_plan, opts, fd)
+    }
+    0
+}
+
+pub fn cmd_pixel(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    if args.len() < 4 {
+        usage()
+        return 1
+    }
+    let x = std.num.parse_u64(args[1]) ?? 9999
+    let y = std.num.parse_u64(args[2]) ?? 9999
+    if x >= 2560 || y >= 1440 {
+        std.sys.Stdio.eprintln("pplab: pixel outside 2560x1440")
+        return 1
+    }
+    if args[3].len() != 6 {
+        std.sys.Stdio.eprintln("pplab: colour must be rrggbb")
+        return 1
+    }
+    let r = hex_pair(args[3], 0)
+    let g = hex_pair(args[3], 2)
+    let b = hex_pair(args[3], 4)
+    let opts = parse_send_options(args, 4, false)
+    if opts.icmp == opts.udp {
+        std.sys.Stdio.eprintln("pplab: choose exactly one of --icmp6 or --udp host:port")
+        return 1
+    }
+    if opts.icmp {
+        let fd = open_icmp()?
+        defer std.os.close_quiet(move fd)
+        let ok = send_icmp_pixel(fd, x.to_u16(), y.to_u16(), r, g, b)
+        if ok {
+            std.sys.Stdio.eprintln("pplab: sent px ($x,$y) rgb($r,$g,$b) via ICMPv6")
+        } else {
+            std.sys.Stdio.eprintln("pplab: failed to encode address")
+        }
+    } else {
+        let fd = open_udp()?
+        defer std.os.close_quiet(move fd)
+        let buf = std.bytes.Bytes.with_capacity(16)
+        buf.push_u16_le(x.to_u16())
+        buf.push_u16_le(y.to_u16())
+        buf.push_byte(r)
+        buf.push_byte(g)
+        buf.push_byte(b)
+        let _ = std.os.send_to(fd, opts.udp_addr, buf.view_of()) ?? 0
+        std.sys.Stdio.eprintln("pplab: sent px ($x,$y) rgb($r,$g,$b) via UDP")
+    }
+    0
+}
+
+// ------------------------------------------------------------------ remote
+
+pub fn http_get_bytes(url: str, max_bytes: u64, timeout_ms: u64) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 10_000,
+            headers_ms: 20_000,
+            total_ms: timeout_ms,
+            idle_ms: 20_000,
+        })
+        .with_max_response_bytes(max_bytes)
+    let resp = http.Client.execute(req)?
+    let ok = resp.filter_status_ok()?
+    ok.body.clone()
+}
+
+// --------------------------------------------------------------------- CLI
+
+@derive(std.Json)
+pub struct PlanOutJson {
+    pub summary: PlanSummary,
+    pub output: str,
+}
+
+pub fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pplab — Pixelpings lab (single-file Blood)")
+    std.sys.Stdio.eprintln("usage:")
+    std.sys.Stdio.eprintln("  pplab plan <file> --x X --y Y [--width W] [--height H] [--fps N]")
+    std.sys.Stdio.eprintln("            [--mono [THRESH]] [--budget N] [--loop|--no-loop] [-o out.pxpl]")
+    std.sys.Stdio.eprintln("  pplab info <plan.pxpl>")
+    std.sys.Stdio.eprintln("  pplab serve [--port 8000] [--udp-port 9999] [--plans plans] [--web web]")
+    std.sys.Stdio.eprintln("  pplab send <plan.pxpl> (--icmp6 | --udp host:port) [--rate N] [--burst N] [--loop|--once] [--passes N]")
+    std.sys.Stdio.eprintln("  pplab keep <plan.pxpl> (--icmp6 | --udp host:port) [--interval SEC] [--region x,y,w,h] [--rate N] [--passes N]")
+    std.sys.Stdio.eprintln("  pplab pixel <x> <y> <rrggbb> (--icmp6 | --udp host:port)")
+    std.sys.Stdio.eprintln("  pplab snapshot [--server URL] [-o canvas.png]")
+    std.sys.Stdio.eprintln("  pplab config [--server URL]")
+    std.sys.Stdio.eprintln("notes: --rate 0 = unlimited; send default 45000 px/s, burst 48000")
+    std.sys.Stdio.eprintln("       keep repairs frame 0 by ping only (zero HTTP); default interval 30s")
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, http.Client.Host } {
+        let code = try { run_cli()? } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("pplab: network error (errno $code)")
+                1
+            },
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("pplab: file or process IO error")
+                1
+            },
+            std.sys.Nonzero { .. } => {
+                std.sys.Stdio.eprintln("pplab: child process failed")
+                1
+            },
+            PlanError { code } => {
+                std.sys.Stdio.eprintln("pplab: malformed plan (code $code)")
+                1
+            },
+            BuildError { code } => {
+                std.sys.Stdio.eprintln("pplab: plan build error (code $code)")
+                1
+            },
+            MediaError { code } => {
+                std.sys.Stdio.eprintln("pplab: media error (code $code)")
+                1
+            },
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+                std.sys.Stdio.eprintln("pplab: HTTP client error")
+                1
+            },
+        }
+        code
+    }
+}
+
+fn run_cli() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, http.Client } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        usage()
+        return 1
+    }
+    if args[0] == "plan" {
+        return cmd_plan(args)?
+    }
+    if args[0] == "info" {
+        return cmd_info(args)?
+    }
+    if args[0] == "serve" {
+        return cmd_serve(args)?
+    }
+    if args[0] == "send" {
+        return cmd_send(args)?
+    }
+    if args[0] == "keep" {
+        return cmd_keep(args)?
+    }
+    if args[0] == "pixel" {
+        return cmd_pixel(args)?
+    }
+    if args[0] == "snapshot" {
+        return cmd_snapshot(args)?
+    }
+    if args[0] == "config" {
+        return cmd_config(args)?
+    }
+    if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+        usage()
+        return 0
+    }
+    usage()
+    1
+}
+
+fn write_line(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 1)
+    b.push_str(text)
+    b.push_byte(10)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+fn default_out_path(input: str) -> str {
+    let slash: u64 = 0
+    for i in 0..input.len() {
+        if input.byte(i) == 47 {
+            slash = i + 1
+        }
+    }
+    let dot: u64 = 0
+    let saw_dot = false
+    for i in slash..input.len() {
+        if input.byte(i) == 46 {
+            dot = i
+            saw_dot = true
+        }
+    }
+    let end = if saw_dot && dot > slash { dot } else { input.len() }
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_str("plans/")
+    for i in slash..end {
+        b.push_byte(input.byte(i))
+    }
+    b.push_str(".pxpl")
+    b.to_str() ?? "plans/out.pxpl"
+}
+
+fn cmd_plan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero, PlanError, MediaError, BuildError } {
+    if args.len() < 2 {
+        usage()
+        return 1
+    }
+    let input = args[1].clone()
+    let opts = PlanOptions.default()
+    let out = ""
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--x" {
+            i += 1
+            if i < args.len() {
+                opts.x = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--y" {
+            i += 1
+            if i < args.len() {
+                opts.y = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--width" {
+            i += 1
+            if i < args.len() {
+                opts.width = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--height" {
+            i += 1
+            if i < args.len() {
+                opts.height = (std.num.parse_u64(args[i]) ?? 0).to_u32()
+            }
+        } else if flag == "--fps" {
+            i += 1
+            if i < args.len() {
+                opts.fps = (std.num.parse_u64(args[i]) ?? 10).to_u32()
+            }
+        } else if flag == "--budget" {
+            i += 1
+            if i < args.len() {
+                opts.budget = std.num.parse_u64(args[i]) ?? 0
+            }
+        } else if flag == "-o" || flag == "--out" {
+            i += 1
+            if i < args.len() {
+                out = args[i].clone()
+            }
+        } else if flag == "--mono" {
+            opts.mono = true
+            opts.threshold = 128
+            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                let t = std.num.parse_u64(args[i + 1]) ?? 128
+                let tt = if t > 255 { 255 } else { t }
+                opts.threshold = tt.to_u8()
+                i += 1
+            }
+        } else if flag == "--loop" {
+            opts.loop_mode = 1
+        } else if flag == "--no-loop" {
+            opts.loop_mode = 2
+        }
+        i += 1
+    }
+    if out.len() == 0 {
+        out = default_out_path(input)
+    }
+    let bytes = plan_from_file(input, opts)?
+    let copy = bytes.clone()
+    let plan = parse(move copy)?
+    let summary = summarize(plan)
+    std.sys.Fs.write(out, bytes)?
+    let payload = PlanOutJson { summary: summary, output: out.clone() }
+    write_line(std.json.encode(payload))?
+    0
+}
+
+fn cmd_info(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, PlanError } {
+    if args.len() < 2 {
+        usage()
+        return 1
+    }
+    let data = std.sys.Fs.read(args[1])?
+    let plan = parse(move data)?
+    write_line(std.json.encode(summarize(plan)))?
+    0
+}
+
+fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let port: u64 = 8000
+    let udp_port: u64 = 9999
+    let plans_dir = "plans"
+    let web_dir = "web"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--port" {
+            i += 1
+            if i < args.len() {
+                port = std.num.parse_u64(args[i]) ?? port
+            }
+        } else if flag == "--udp-port" {
+            i += 1
+            if i < args.len() {
+                udp_port = std.num.parse_u64(args[i]) ?? udp_port
+            }
+        } else if flag == "--plans" {
+            i += 1
+            if i < args.len() {
+                plans_dir = args[i].clone()
+            }
+        } else if flag == "--web" {
+            i += 1
+            if i < args.len() {
+                web_dir = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let cfg = ServerConfig {
+        port: port.to_u16(),
+        udp_port: udp_port.to_u16(),
+        plans_dir: plans_dir,
+        web_dir: web_dir,
+    }
+    run_server(cfg)?;
+    0
+}
+
+fn cmd_snapshot(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, http.Client } fails { std.sys.IoError, http.ClientError } {
+    let server = "https://pixelpings.ffmuc.net"
+    let out = "canvas.png"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--server" {
+            i += 1
+            if i < args.len() {
+                server = args[i].clone()
+            }
+        } else if flag == "-o" || flag == "--out" {
+            i += 1
+            if i < args.len() {
+                out = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let url = "${server}/api/canvas.png"
+    let bytes = http_get_bytes(url, 16 * 1024 * 1024, 60_000)?
+    std.sys.Fs.write(out, bytes)?
+    std.sys.Stdio.eprintln("pplab: snapshot saved to $out")
+    0
+}
+
+fn cmd_config(args: Vec<str>) -> u8 needs { std.sys.Stdio, http.Client } fails { std.sys.IoError, http.ClientError } {
+    let server = "https://pixelpings.ffmuc.net"
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--server" {
+            i += 1
+            if i < args.len() {
+                server = args[i].clone()
+            }
+        }
+        i += 1
+    }
+    let url = "${server}/api/config"
+    let body = http_get_bytes(url, 65536, 30_000)?
+    let text = std.text.from_utf8(body) ?? ""
+    write_line(text)?
+    0
+}

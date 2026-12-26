@@ -1,0 +1,313 @@
+namespace pplab
+
+fn solid_rgb(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 3)
+    for _i in 0..(w.to_u64() * h.to_u64()) {
+        v.push(r)
+        v.push(g)
+        v.push(b)
+    }
+    v
+}
+
+fn all_ones(n: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(n)
+    for _i in 0..n {
+        v.push(1)
+    }
+    v
+}
+
+fn byte_vec(bytes: [u8]) -> Vec<u8> {
+    let data = Vec.with_capacity<u8>(bytes.len())
+    for b in bytes {
+        data.push(b)
+    }
+    data
+}
+
+// ------------------------------------------------------------- protocol
+
+test "pixel_octets matches the site's examples" {
+    let a = pixel_octets(1280, 720, 0xdc, 0x00, 0x67, 2560, 1440)
+    let .Some(oa) = a else { assert false; return }
+    let ia = std.sys.Ipv6Addr.from_octets(oa)
+    assert std.sys.Ipv6Addr.text(ia) == "2001:678:ed0:1225:1280:720:dc00:6700"
+    let b = pixel_octets(1280, 720, 0x75, 0xb5, 0x4b, 2560, 1440)
+    let .Some(ob) = b else { assert false; return }
+    let ib = std.sys.Ipv6Addr.from_octets(ob)
+    assert std.sys.Ipv6Addr.text(ib) == "2001:678:ed0:1225:1280:720:75b5:4b00"
+    let c = pixel_octets(5, 42, 0, 255, 0, 2560, 1440)
+    let .Some(oc) = c else { assert false; return }
+    let ic = std.sys.Ipv6Addr.from_octets(oc)
+    assert std.sys.Ipv6Addr.text(ic) == "2001:678:ed0:1225:5:42:ff:0"
+    assert pixel_octets(2560, 0, 1, 2, 3, 2560, 1440) is .None
+    assert pixel_octets(0, 1440, 1, 2, 3, 2560, 1440) is .None
+}
+
+test "parse a minimal PXPL plan" {
+    let data = byte_vec([
+        80, 88, 80, 76, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        200, 0, 0, 0, 1, 0, 0, 0,
+        10, 0, 20, 0, 1, 2, 3, 0,
+    ])
+    let plan = parse(move data)?
+    assert plan.loop_play
+    assert plan.frame_count() == 1
+    let frame = plan.frame(0)
+    assert frame.delay_ms == 200 && frame.count == 1
+    let px = pixel_of(plan.data.view_of(), frame, 0)
+    assert px.x == 10 && px.y == 20 && px.r == 1 && px.g == 2 && px.b == 3
+}
+
+test "parse rejects bad magic" {
+    let bad = Vec.with_capacity<u8>(16)
+    for _i in 0..16 {
+        bad.push(0)
+    }
+    let result = try parse(move bad)
+    assert result.is_err()
+}
+
+test "PlanWriter round trip and summarize budget" {
+    let w = PlanWriter.new()
+    let entries = std.bytes.Bytes.with_capacity(16)
+    entries.push_u16_le(3)
+    entries.push_u16_le(4)
+    entries.push_byte(9)
+    entries.push_byte(8)
+    entries.push_byte(7)
+    entries.push_byte(0)
+    w.add_frame(100, entries)
+    let bytes = w.finish(true)
+    assert bytes.len() == 16 + 8 + 8
+    let plan = parse(move bytes)?
+    assert plan.loop_play
+    let f = plan.frame(0)
+    assert f.delay_ms == 100 && f.count == 1
+    let px = pixel_of(plan.data.view_of(), f, 0)
+    assert px.x == 3 && px.y == 4 && px.r == 9 && px.g == 8 && px.b == 7
+
+    let frames = Vec.with_capacity<PxFrame>(2)
+    frames.push(PxFrame { delay_ms: 0, offset: 0, count: 1 })
+    frames.push(PxFrame { delay_ms: 100, offset: 0, count: 5000 })
+    let heavy = Plan { data: Vec.new<u8>(), frames: frames, loop_play: true }
+    let s = summarize(heavy)
+    assert s.frames == 2
+    assert s.duration_ms == 100
+    assert s.peak_frame_px_per_s == 50000
+    assert s.peak_over
+    assert !s.budget_ok
+}
+
+test "hex colour parsing" {
+    assert hex_pair("ff", 0) == 255
+    assert hex_pair("dc0067", 0) == 220
+    assert hex_pair("dc0067", 2) == 0
+    assert hex_pair("dc0067", 4) == 103
+}
+
+// ---------------------------------------------------------------- pacer
+
+test "pacer refills and caps at burst" {
+    let p = Pacer { rate: 1000.0, burst: 100.0, tokens: 0.0, last_ns: 0 }
+    p.refill(50_000_000)
+    assert p.tokens > 49.9 && p.tokens < 50.1
+    p.refill(1_000_000_000)
+    assert p.tokens == 100.0
+    p.refill(2_000_000_000)
+    assert p.tokens == 100.0
+}
+
+test "pacer take unlimited and blocking" {
+    provide { std.sys.Clock.Live } {
+        let p = Pacer.new(0, 100, std.sys.Clock.now())
+        assert p.take(12345) == 12345
+        let q = Pacer.new(1000, 8, std.sys.Clock.now())
+        assert q.take(8) == 8
+        let got = q.take(4)
+        assert got >= 1 && got <= 4
+    }
+}
+
+test "try_take does not block" {
+    let p = Pacer { rate: 1000.0, burst: 5.0, tokens: 5.0, last_ns: 0 }
+    assert p.try_take(4, 0) == 4
+    assert p.try_take(4, 1_000_000) == 2
+    assert p.try_take(4, 1_000_000) == 0
+    assert p.try_take(4, 10_000_000) == 4
+}
+
+// --------------------------------------------------------- plan builder
+
+test "plan builder builds full first frame then deltas" {
+    let b = PlanBuilder.new(10, 20, false, 0)
+    b.add_frame(2, 2, solid_rgb(2, 2, 255, 0, 0), all_ones(4), 100)?
+    let rgb1 = solid_rgb(2, 2, 255, 0, 0)
+    rgb1[0] = 0
+    rgb1[1] = 0
+    rgb1[2] = 255
+    b.add_frame(2, 2, rgb1, all_ones(4), 100)?
+    let plan = parse(move b.finish()?)?
+    assert plan.frame_count() == 2
+    assert plan.frame(0).count == 4
+    assert plan.frame(1).count == 1
+    let px = pixel_of(plan.data.view_of(), plan.frame(1), 0)
+    assert px.x == 10 && px.y == 20 && px.b == 255
+}
+
+test "plan builder budget keeps most significant changes" {
+    let b = PlanBuilder.new(0, 0, false, 1)
+    b.add_frame(2, 1, solid_rgb(2, 1, 0, 0, 0), all_ones(2), 100)?
+    let rgb1 = solid_rgb(2, 1, 0, 0, 0)
+    rgb1[0] = 10
+    rgb1[1] = 10
+    rgb1[2] = 10
+    rgb1[3] = 200
+    rgb1[4] = 200
+    rgb1[5] = 200
+    b.add_frame(2, 1, rgb1, all_ones(2), 100)?
+    let plan = parse(move b.finish()?)?
+    assert plan.frame(1).count == 1
+    let px = pixel_of(plan.data.view_of(), plan.frame(1), 0)
+    assert px.x == 1 && px.r == 200
+}
+
+test "plan builder rejects bounds and empty" {
+    let b = PlanBuilder.new(2559, 0, false, 0)
+    let out = try b.add_frame(2, 1, solid_rgb(2, 1, 1, 2, 3), all_ones(2), 100)
+    assert out.is_err()
+    let e = PlanBuilder.new(0, 0, false, 0)
+    let r = try e.finish()
+    assert r.is_err()
+}
+
+// ---------------------------------------------------------------- media
+
+test "sample gif builds a looping plan" {
+    provide { std.sys.Host } {
+        let opts = PlanOptions.default()
+        opts.x = 100
+        opts.y = 100
+        opts.width = 16
+        opts.height = 16
+        let bytes = plan_from_file("../examples/sample.gif", opts)?
+        let plan = parse(move bytes)?
+        assert plan.frame_count() == 8
+        assert plan.loop_play
+        assert plan.frame(0).count == 256
+        assert plan.frame(0).delay_ms == 120
+        assert plan.duration_ms() == 960
+    }
+}
+
+test "sample png skips transparent pixels" {
+    provide { std.sys.Host } {
+        let opts = PlanOptions.default()
+        opts.width = 32
+        opts.height = 32
+        let bytes = plan_from_file("../examples/sample.png", opts)?
+        let plan = parse(move bytes)?
+        assert plan.frame_count() == 1
+        assert !plan.loop_play
+        assert plan.frame(0).count == 616
+    }
+}
+
+test "mono threshold produces two colours" {
+    provide { std.sys.Host } {
+        let opts = PlanOptions.default()
+        opts.mono = true
+        opts.threshold = 128
+        let bytes = plan_from_file("../examples/sample.png", opts)?
+        let plan = parse(move bytes)?
+        let seen = Map.new<u32, bool>()
+        let f = plan.frame(0)
+        for i in 0..f.count {
+            let px = pixel_of(plan.data.view_of(), f, i)
+            let key = px.r.to_u32() * 65536 + px.g.to_u32() * 256 + px.b.to_u32()
+            seen.insert(move key, true)
+        }
+        assert seen.len() == 2
+        assert seen.contains(0xffffff)
+        assert seen.contains(0x000000)
+    }
+}
+
+// --------------------------------------------------------------- server
+
+test "canvas applies pixels, flushes diffs and resets" {
+    let st = CanvasState.new()
+    apply_pixel(mut st, 1, 2, 9, 8, 7)
+    assert st.total_pixels == 1
+    assert st.pending.len() == 6
+    flush(mut st)
+    assert st.seq == 2
+    let snap = snapshot_rgb(st)
+    assert snap.len() == 8 + WIDTH.to_u64() * HEIGHT.to_u64() * 3
+    assert snap[8 + (2 * WIDTH.to_u64() + 1) * 3] == 9
+    let d = diffs_frame(st, 1)
+    assert d[0] == 0
+    assert d.len() == 9 + 6
+    assert d[9 + 3] == 9 && d[9 + 4] == 8 && d[9 + 5] == 7
+    reset_state(mut st)
+    let d2 = diffs_frame(st, 1)
+    assert d2[0] == 1
+    let snap2 = snapshot_rgb(st)
+    assert snap2[8] == BG_R && snap2[9] == BG_G && snap2[10] == BG_B
+}
+
+test "records7 ingests little-endian coordinates" {
+    let st = CanvasState.new()
+    let rec: [u8; 14] = [3, 0, 4, 0, 200, 100, 50, 1, 0, 2, 0, 9, 8, 7]
+    let n = apply_records7(mut st, rec)
+    assert n == 2
+    let snap = snapshot_rgb(st)
+    assert snap[8 + (4 * WIDTH.to_u64() + 3) * 3] == 200
+    assert snap[8 + (2 * WIDTH.to_u64() + 1) * 3] == 9
+}
+
+test "query_get and safe names" {
+    let q = "name=demo.pxpl&loop=1&rate=45000"
+    let name = query_get(q, "name")
+    assert name is .Some("demo.pxpl")
+    assert query_u64(q, "loop", 0) == 1
+    assert query_u64(q, "missing", 7) == 7
+    assert is_safe_plan_name("demo.pxpl")
+    assert !is_safe_plan_name("../evil.pxpl")
+    assert !is_safe_plan_name("bad.txt")
+}
+
+test "player applies frames and finishes" {
+    let st = CanvasState.new()
+    let b = PlanBuilder.new(2, 3, false, 0)
+    b.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
+    let plan = parse(move b.finish()?)?
+    let p = Player.new()
+    let now = 1_000_000_000
+    p.start(move plan, false, 0, 48000, now)
+    tick_player(mut p, mut st, now)
+    assert !p.active
+    assert st.total_pixels == 4
+    let snap = snapshot_rgb(st)
+    assert snap[8 + (3 * WIDTH.to_u64() + 2) * 3] == 1
+}
+
+// --------------------------------------------------------------- remote
+
+test "http_get_bytes returns the stubbed body" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/config", 200, "{\"width\":2560}")
+        let body = http_get_bytes("http://local/api/config", 1024, 5000)?
+        let text = std.text.from_utf8(body) ?? ""
+        assert text == "{\"width\":2560}"
+    }
+}
+
+test "http_get_bytes fails on non-2xx status" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/missing", 404, "nope")
+        let result = try http_get_bytes("http://local/missing", 1024, 5000)
+        assert result.is_err()
+    }
+}
