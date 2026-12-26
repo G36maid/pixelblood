@@ -1,6 +1,0 @@
-Package {
-    name: "ppsend"
-    version: "0.1.0"
-    entry: "ppsend.main"
-    ffi: Ffi {}
-}
