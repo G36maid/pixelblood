@@ -57,7 +57,7 @@ header{
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .pill.live .dot{background:var(--red2);box-shadow:0 0 10px var(--red)}
 .pill.offline .dot{background:var(--danger)}
-.pill.task{border-color:var(--red);color:var(--red2)}
+.pill.initial{border-color:var(--red);color:var(--red2)}
 .pill.maint{border-color:var(--bone);color:var(--bone)}
 .head-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media (max-width:560px){
@@ -181,13 +181,11 @@ input[type=file]::file-selector-button:hover{border-color:var(--red);color:var(-
 }
 .mode .name{font-weight:800;letter-spacing:.12em;font-size:12px}
 .mode .sub{font-size:10px;color:var(--muted);margin-top:1px}
-.mode.task{border-color:var(--red);box-shadow:0 0 0 1px rgba(220,31,58,.3) inset, 0 0 14px rgba(220,31,58,.12)}
-.mode.task .name{color:var(--red2)}
+.mode.initial{border-color:var(--red);box-shadow:0 0 0 1px rgba(220,31,58,.3) inset, 0 0 14px rgba(220,31,58,.12)}
+.mode.initial .name{color:var(--red2)}
 .mode.maintenance{border-color:var(--bone)}
 .mode.maintenance .name{color:var(--bone)}
 .mode.idle .name{color:var(--muted)}
-.mode.queued{border-color:var(--amber)}
-.mode.queued .name{color:var(--amber)}
 .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
 .metric{border:1px solid var(--line);padding:7px 8px;background:#0d0d0d;min-width:0}
 .metric b{display:block;font-size:15px;color:var(--red2);font-weight:800;overflow:hidden;text-overflow:ellipsis}
@@ -276,26 +274,23 @@ details[open] summary{margin-bottom:8px}
   <aside>
     <!-- Monitor ------------------------------------------------------- -->
     <section class="card span2" id="monitor">
-      <h2>Task Monitor <span class="grow"></span><span class="tiny" id="pixels-today">0 px today</span></h2>
+      <h2>Monitor <span class="grow"></span><span class="tiny" id="pixels-today">0 px today</span></h2>
       <div class="mode idle" id="mode-box">
         <div>
           <div class="name" id="mode-name">IDLE</div>
           <div class="sub" id="mode-sub">—</div>
         </div>
         <div class="row">
-          <button class="btn sm pink" id="stop-btn" title="Stop current task and clear queue">STOP</button>
+          <button class="btn sm pink" id="stop-btn" title="Clear maintenance target">CLEAR</button>
         </div>
       </div>
       <div class="metrics">
-        <div class="metric"><b id="metric-progress">—</b><span>Progress</span></div>
-        <div class="metric"><b id="metric-matched">—</b><span>Target matched</span></div>
-        <div class="metric"><b id="metric-queue">0</b><span>Queued</span></div>
+        <div class="metric"><b id="metric-matched">—</b><span>Matched</span></div>
+        <div class="metric"><b id="metric-missing">—</b><span>Missing</span></div>
+        <div class="metric"><b id="metric-rate">—</b><span>Rate</span></div>
       </div>
-      <div class="bar cyan" id="task-bar-wrap" style="display:none"><i id="task-bar"></i></div>
       <div class="bar" id="target-bar-wrap"><i id="target-bar"></i></div>
-      <div class="kv"><span id="task-label">Task</span><span id="task-value">—</span></div>
       <div class="kv"><span>Target</span><span id="target-value">—</span></div>
-      <div class="queue" id="queue-chips"></div>
       <div class="target-box" id="target-box">
         <span class="target-cap">TARGET</span>
         <span class="empty" id="target-empty">—</span>
@@ -356,7 +351,7 @@ details[open] summary{margin-bottom:8px}
     <section class="card span2" id="plans-card">
       <h2>Plans <span class="grow"></span>
         <span class="tiny">rate</span>
-        <input type="number" id="rate" value="48000" min="0" step="1000" style="width:86px;min-height:26px;padding:2px 6px;font-size:10px" aria-label="Rate px/s">
+        <input type="number" id="rate" value="43200" min="0" step="1000" style="width:86px;min-height:26px;padding:2px 6px;font-size:10px" aria-label="Rate px/s">
         <button class="btn sm ghost" id="refresh-plans" title="Reload plans">↻</button>
       </h2>
       <div id="plans"><p class="empty">loading…</p></div>
@@ -376,7 +371,7 @@ details[open] summary{margin-bottom:8px}
   const state = {
     W: 2560, H: 1440, since: 0, busy: false, img: null, ctx: null, canvas: null,
     view: { s: 1, ox: 0, oy: 0 }, pointers: new Map(), pinch: null, drag: null,
-    plans: [], status: null, targetSrc: '', activeTask: '', maintTarget: '',
+    plans: [], status: null, targetKey: '', planRev: 0, initialTarget: '', maintTarget: '',
   };
 
   function toast(msg, bad) {
@@ -506,86 +501,62 @@ details[open] summary{margin-bottom:8px}
     const pill = $('mode-pill'), pillText = $('mode-pill-text');
     box.className = 'mode ' + st.mode;
     let modeLabel = 'IDLE', modeSub = '—';
-    if (st.mode === 'task') {
-      modeLabel = 'TASK RUNNING'; modeSub = st.task_name || '—';
+    if (st.mode === 'initial') {
+      modeLabel = 'INITIAL PASS'; modeSub = st.target_name || '—';
     } else if (st.mode === 'maintenance') {
-      modeLabel = 'MAINTENANCE'; modeSub = st.target_name ? 'maintaining ' + st.target_name : 'repair loop active';
-    } else if (st.mode === 'queued') {
-      modeLabel = 'QUEUED'; modeSub = st.queue_names || 'next task pending';
+      modeLabel = 'MAINTENANCE'; modeSub = st.target_name || '—';
     }
     name.textContent = modeLabel;
     sub.textContent = modeSub;
-    pill.className = 'pill ' + (st.mode === 'task' ? 'task' : st.mode === 'maintenance' ? 'maint' : st.mode === 'queued' ? '' : 'idle');
+    pill.className = 'pill ' + (st.mode === 'initial' ? 'initial' : st.mode === 'maintenance' ? 'maint' : 'idle');
     pillText.textContent = modeLabel;
+    $('stop-btn').disabled = st.mode === 'idle';
     $('pixels-today').textContent = fmt(st.pixels_today) + ' px today';
 
-    const framePct = st.task_frames > 0 ? Math.min(100, Math.round((st.task_frame / st.task_frames) * 100)) : 0;
-    $('metric-progress').textContent = st.mode === 'task' && st.task_frames > 0
-      ? `${st.task_frame}/${st.task_frames}` : (st.mode === 'maintenance' ? 'KEEP' : '—');
     const targetPct = st.target_total > 0 ? Math.round((st.target_matched / st.target_total) * 100) : 0;
     $('metric-matched').textContent = st.target_total > 0 ? `${targetPct}%` : '—';
-    $('metric-queue').textContent = st.queue_len;
+    $('metric-missing').textContent = st.target_total > 0 ? fmt(st.target_missing) : '—';
+    $('metric-rate').textContent = st.mode === 'idle' ? '—' : (st.maint_rate === 0 ? '∞' : fmt(st.maint_rate) + '/s');
 
-    $('task-bar-wrap').style.display = st.mode === 'task' && st.task_frames > 0 ? 'block' : 'none';
-    $('task-bar').style.width = framePct + '%';
     $('target-bar-wrap').style.display = st.target_total > 0 ? 'block' : 'none';
     $('target-bar').style.width = targetPct + '%';
 
-    $('task-label').textContent = st.mode === 'task' ? 'Task' : 'Mode';
-    if (st.mode === 'task') {
-      const passes = st.task_passes === 0 ? '∞' : st.task_passes;
-      $('task-value').textContent = `${st.task_name} · frame ${st.task_frame}/${st.task_frames} · pass ${st.task_pass || 1}/${passes}`;
-    } else if (st.mode === 'maintenance') {
-      $('task-value').textContent = 'maintenance · repairing overwritten pixels';
-    } else if (st.mode === 'queued') {
-      $('task-value').textContent = 'queued · starting next task';
-    } else {
-      $('task-value').textContent = '—';
-    }
     $('target-value').textContent = st.target_total > 0
-      ? `${st.target_name} · matched ${fmt(st.target_matched)}/${fmt(st.target_total)} · missing ${fmt(st.target_missing)}`
-      : 'no target';
+      ? `${st.target_name} · ${fmt(st.target_matched)}/${fmt(st.target_total)} · -${fmt(st.target_missing)}`
+      : '—';
     $('stage-target').style.display = st.target_total > 0 ? 'inline-flex' : 'none';
     $('stage-target').textContent = st.target_total > 0 ? `TARGET ${targetPct}% · ${st.target_name}` : '';
-
-    const chips = $('queue-chips');
-    chips.innerHTML = '';
-    const names = (st.queue_names || '').split(',').filter(Boolean);
-    names.forEach((n, i) => {
-      const c = document.createElement('span');
-      c.className = 'chip' + (i === 0 ? ' green' : '');
-      c.textContent = `${i + 1}. ${n}`;
-      chips.append(c);
-    });
 
     const target = st.target_name || '';
     const img = $('target-img'), empty = $('target-empty');
     if (target) {
-      const src = '/api/preview?name=' + encodeURIComponent(target) + '&t=' + Date.now();
-      if (state.targetSrc !== src) {
-        state.targetSrc = src;
+      const key = target + ':' + state.planRev;
+      if (state.targetKey !== key) {
+        state.targetKey = key;
+        const src = '/api/preview?name=' + encodeURIComponent(target) + '&v=' + state.planRev;
         img.onload = () => { img.style.display = 'block'; empty.style.display = 'none'; };
         img.onerror = () => { img.style.display = 'none'; empty.style.display = 'block'; empty.textContent = '—'; };
         img.src = src;
       }
     } else {
-      state.targetSrc = '';
+      state.targetKey = '';
       img.style.display = 'none';
       img.removeAttribute('src');
       empty.style.display = 'block';
       empty.textContent = '—';
     }
 
-    state.activeTask = st.mode === 'task' ? st.task_name : '';
-    state.maintTarget = st.mode === 'maintenance' ? st.target_name : '';
+    state.initialTarget = st.mode === 'initial' ? target : '';
+    state.maintTarget = st.mode === 'maintenance' ? target : '';
     document.querySelectorAll('.plan').forEach((el) => {
-      el.classList.toggle('active', el.dataset.name === state.activeTask);
+      el.classList.toggle('active', el.dataset.name === state.initialTarget);
       el.classList.toggle('maint', el.dataset.name === state.maintTarget);
     });
   }
 
   // ---------------------------------------------------------------- plans
   async function loadPlans() {
+    state.planRev += 1;
     const box = $('plans');
     let data;
     try { data = await (await fetch('/api/plans', { cache: 'no-store' })).json(); }
@@ -611,7 +582,7 @@ details[open] summary{margin-bottom:8px}
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.alt = p.name;
-      img.src = '/api/preview?name=' + encodeURIComponent(p.name) + '&t=' + Date.now();
+      img.src = '/api/preview?name=' + encodeURIComponent(p.name) + '&v=' + state.planRev;
       img.onerror = () => { thumb.innerHTML = '<span class="ph">no preview</span>'; };
       thumb.append(img);
       const main = document.createElement('div');
@@ -627,9 +598,7 @@ details[open] summary{margin-bottom:8px}
         return b;
       };
       actions.append(
-        mk('▶ RUN', 'primary', 'Enqueue one pass', () => playPlan(p.name, 1)),
-        mk('∞ LOOP', '', 'Enqueue infinite loop', () => playPlan(p.name, 0)),
-        mk('MAINTAIN', 'cyan', 'Set as maintenance target (repair loop)', () => maintainPlan(p.name)),
+        mk('MAINTAIN', 'primary', 'Paint and maintain this target', () => maintainPlan(p.name)),
         mk('×', 'danger', 'Delete this plan', () => deletePlan(p.name))
       );
       main.append(actions);
@@ -638,17 +607,11 @@ details[open] summary{margin-bottom:8px}
     }
     if (state.status) renderStatus(state.status);
   }
-  async function playPlan(name, passes) {
-    const rate = Math.max(0, Number($('rate').value) || 0);
-    const res = await fetch(`/api/play?name=${encodeURIComponent(name)}&passes=${passes}&rate=${rate}`, { method: 'POST' });
-    if (!res.ok) { toast('play failed', true); return; }
-    toast(`queued ${name}${passes === 0 ? ' (loop)' : ''}`);
-    pollStatusNow();
-  }
   async function maintainPlan(name) {
-    const res = await fetch('/api/maintain?name=' + encodeURIComponent(name), { method: 'POST' });
+    const rate = Math.max(0, Number($('rate').value) || 0);
+    const res = await fetch(`/api/maintain?name=${encodeURIComponent(name)}&rate=${rate}`, { method: 'POST' });
     if (!res.ok) { toast('maintain failed', true); return; }
-    toast(`maintenance target: ${name}`);
+    toast(`maintaining ${name}`);
     pollStatusNow();
   }
   async function deletePlan(name) {
@@ -743,7 +706,7 @@ details[open] summary{margin-bottom:8px}
     const cfg = await (await fetch('/api/config', { cache: 'no-store' })).json();
     state.W = cfg.width; state.H = cfg.height;
     $('dims').textContent = `${state.W}×${state.H} · ${cfg.rate} px/s`;
-    $('rate').value = cfg.rate || 48000;
+    $('rate').value = Math.min(cfg.rate || 43200, 43200);
 
     state.canvas = $('canvas');
     state.canvas.width = state.W; state.canvas.height = state.H;
@@ -825,12 +788,9 @@ details[open] summary{margin-bottom:8px}
     stage.addEventListener('dblclick', fitView);
 
     // buttons
-    $('stop-btn').addEventListener('click', async () => {
-      await fetch('/api/stop', { method: 'POST' });
-      toast('stopped · queue cleared'); pollStatusNow();
-    });
+    $('stop-btn').addEventListener('click', clearMaintenance);
     $('reset-btn').addEventListener('click', async () => {
-      if (!confirm('Reset canvas, stop tasks and clear maintenance?')) return;
+      if (!confirm('Reset canvas and clear maintenance?')) return;
       await fetch('/api/reset', { method: 'POST' });
       toast('canvas reset'); pollStatusNow(); loadPlans();
     });
