@@ -122,21 +122,13 @@ fn e2e_scenario(port: u16) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.F
         return false
     }
 
-    let play = e2e_request(port, "POST", "/api/play?name=e2e.pxpl&passes=1&rate=0", b"")?
-    if play.0 != 200 {
-        return false
-    }
-    let after_play = e2e_wait_status(port, "\"mode\":\"idle\"")?
-    if !after_play.contains("\"mode\":\"idle\"") {
-        return false
-    }
-
+    // Setting a target runs the initial maintenance pass and enters steady maintenance.
     let maint = e2e_request(port, "POST", "/api/maintain?name=e2e.pxpl", b"")?
     if maint.0 != 200 {
         return false
     }
     let in_maint = e2e_wait_status(port, "\"mode\":\"maintenance\"")?
-    if !in_maint.contains("\"target_missing\":0") {
+    if !in_maint.contains("\"mode\":\"maintenance\"") || !in_maint.contains("\"target_missing\":0") {
         return false
     }
 
@@ -179,7 +171,7 @@ fn e2e_scenario(port: u16) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.F
 
 @tag("e2e")
 @timeout(ms: 60000)
-test "e2e: local server upload, preview, play, maintenance, repair, diff, reset, delete" {
+test "e2e: local server upload, preview, maintain, repair, diff, stop, reset, delete" {
     provide { std.sys.Host, std.os.Libc } {
         let port: u16 = 19123
         let pid = e2e_start_server(port, 31423)?

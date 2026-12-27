@@ -284,199 +284,170 @@ test "property: plan builder frame 0 keeps masked pixels in order" {
 // ------------------------------------------------- formal model checking
 
 @derive(Eq, Ord, Hash, Copy)
-enum SchedAct {
-    Enqueue { passes: u8 },
+enum MaintAct {
+    SetTarget { dirty: u8 },
     Tick,
-    Stop,
+    Overwrite,
+    Clear,
 }
 
 @derive(Eq, Ord, Hash, Copy)
-struct SchedState {
-    active: bool,
-    passes_done: u8,
-    passes_target: u8,
-    queue: u16,
-    has_maint: bool,
+struct MaintState {
+    has_target: bool,
+    ready: bool,
+    ever_clean: bool,
+    dirty: u8,
     repaired: bool,
+    had_dirty: bool,
+    ticked: bool,
 }
 
-fn qlen(q: u16) -> u8 {
-    if q == 0 {
-        0
-    } else if (q >> 8) == 0 {
-        1
-    } else {
-        2
-    }
-}
-
-fn q_front(q: u16) -> u8 {
-    (q & 0xff).to_u8()
-}
-
-fn q_push(q: u16, passes: u8) -> u16 {
-    let n = qlen(q)
-    if n == 0 {
-        passes.to_u16()
-    } else if n == 1 {
-        (q & 0xff) | (passes.to_u16() << 8)
-    } else {
-        q
-    }
-}
-
-fn q_pop(q: u16) -> u16 {
-    if qlen(q) <= 1 {
-        0
-    } else {
-        q >> 8
-    }
-}
-
-fn sched_action_name(a: SchedAct) -> str {
+fn maint_action_name(a: MaintAct) -> str {
     match (a) {
-        SchedAct.Enqueue { passes } => "enqueue-$passes",
-        SchedAct.Tick => "tick",
-        SchedAct.Stop => "stop",
+        MaintAct.SetTarget { dirty } => "set-target-$dirty",
+        MaintAct.Tick => "tick",
+        MaintAct.Overwrite => "overwrite",
+        MaintAct.Clear => "clear",
     }
 }
 
 @derive(Copy)
-struct SchedModel {
+struct MaintModel {
     bug: bool,
 }
 
-impl verify.Named<SchedAct> for SchedModel {
-    fn action_name(m: Self, a: SchedAct) -> str {
-        sched_action_name(a)
+impl verify.Named<MaintAct> for MaintModel {
+    fn action_name(m: Self, a: MaintAct) -> str {
+        maint_action_name(a)
     }
 }
 
-impl verify.Model<SchedState, SchedAct> for SchedModel {
-    fn init(m: Self, mut out: Vec<SchedState>) {
-        out.push(SchedState {
-            active: false,
-            passes_done: 0,
-            passes_target: 0,
-            queue: 0,
-            has_maint: true,
+impl verify.Model<MaintState, MaintAct> for MaintModel {
+    fn init(m: Self, mut out: Vec<MaintState>) {
+        out.push(MaintState {
+            has_target: false,
+            ready: false,
+            ever_clean: false,
+            dirty: 0,
             repaired: false,
+            had_dirty: false,
+            ticked: false,
         })
     }
 
-    fn actions(m: Self, s: SchedState, mut out: Vec<SchedAct>) {
-        if qlen(s.queue) < 2 {
-            out.push(SchedAct.Enqueue { passes: 1 })
-            out.push(SchedAct.Enqueue { passes: 2 })
+    fn actions(m: Self, s: MaintState, mut out: Vec<MaintAct>) {
+        out.push(MaintAct.SetTarget { dirty: 1 })
+        out.push(MaintAct.SetTarget { dirty: 2 })
+        out.push(MaintAct.SetTarget { dirty: 3 })
+        out.push(MaintAct.Tick)
+        if s.has_target && s.dirty < 3 {
+            out.push(MaintAct.Overwrite)
         }
-        out.push(SchedAct.Tick)
-        out.push(SchedAct.Stop)
+        out.push(MaintAct.Clear)
     }
 
-    fn step(m: Self, s: SchedState, a: SchedAct) -> Option<SchedState> {
+    fn step(m: Self, s: MaintState, a: MaintAct) -> Option<MaintState> {
         match (a) {
-            SchedAct.Enqueue { passes } => {
-                if passes < 1 || passes > 2 || qlen(s.queue) >= 2 {
+            MaintAct.SetTarget { dirty } => {
+                if dirty < 1 || dirty > 3 {
                     Option.None
-                } else if !s.active && qlen(s.queue) == 0 {
-                    Option.Some { value: SchedState {
-                        active: true,
-                        passes_done: 0,
-                        passes_target: passes,
-                        queue: s.queue,
-                        has_maint: s.has_maint,
-                        repaired: false,
-                    } }
                 } else {
-                    Option.Some { value: SchedState {
-                        active: s.active,
-                        passes_done: s.passes_done,
-                        passes_target: s.passes_target,
-                        queue: q_push(s.queue, passes),
-                        has_maint: s.has_maint,
+                    Option.Some { value: MaintState {
+                        has_target: true,
+                        ready: false,
+                        ever_clean: false,
+                        dirty: dirty,
                         repaired: false,
+                        had_dirty: false,
+                        ticked: false,
                     } }
                 }
             },
-            SchedAct.Tick => {
-                let repaired_now = s.has_maint && (m.bug || (!s.active && qlen(s.queue) == 0))
-                if s.active {
-                    let done = s.passes_done + 1
-                    if done >= s.passes_target {
-                        Option.Some { value: SchedState {
-                            active: false,
-                            passes_done: done,
-                            passes_target: s.passes_target,
-                            queue: s.queue,
-                            has_maint: s.has_maint,
-                            repaired: repaired_now,
-                        } }
-                    } else {
-                        Option.Some { value: SchedState {
-                            active: true,
-                            passes_done: done,
-                            passes_target: s.passes_target,
-                            queue: s.queue,
-                            has_maint: s.has_maint,
-                            repaired: repaired_now,
-                        } }
-                    }
-                } else if qlen(s.queue) > 0 {
-                    Option.Some { value: SchedState {
-                        active: true,
-                        passes_done: 0,
-                        passes_target: q_front(s.queue),
-                        queue: q_pop(s.queue),
-                        has_maint: s.has_maint,
-                        repaired: repaired_now,
+            MaintAct.Tick => {
+                if !s.has_target {
+                    Option.Some { value: MaintState {
+                        has_target: false,
+                        ready: false,
+                        ever_clean: false,
+                        dirty: 0,
+                        repaired: false,
+                        had_dirty: false,
+                        ticked: true,
+                    } }
+                } else if s.dirty == 0 {
+                    Option.Some { value: MaintState {
+                        has_target: true,
+                        ready: true,
+                        ever_clean: true,
+                        dirty: 0,
+                        repaired: false,
+                        had_dirty: false,
+                        ticked: true,
                     } }
                 } else {
-                    Option.Some { value: SchedState {
-                        active: false,
-                        passes_done: s.passes_done,
-                        passes_target: s.passes_target,
-                        queue: 0,
-                        has_maint: s.has_maint,
-                        repaired: repaired_now,
+                    let rem = s.dirty - 1
+                    let clean_now = rem == 0
+                    let next_ready = s.ready || clean_now || m.bug
+                    Option.Some { value: MaintState {
+                        has_target: true,
+                        ready: next_ready,
+                        ever_clean: s.ever_clean || clean_now,
+                        dirty: rem,
+                        repaired: true,
+                        had_dirty: true,
+                        ticked: true,
                     } }
                 }
             },
-            SchedAct.Stop => Option.Some { value: SchedState {
-                active: false,
-                passes_done: 0,
-                passes_target: 0,
-                queue: 0,
-                has_maint: s.has_maint,
+            MaintAct.Overwrite => {
+                if !s.has_target || s.dirty >= 3 {
+                    Option.None
+                } else {
+                    Option.Some { value: MaintState {
+                        has_target: true,
+                        ready: s.ready,
+                        ever_clean: s.ever_clean,
+                        dirty: s.dirty + 1,
+                        repaired: false,
+                        had_dirty: false,
+                        ticked: false,
+                    } }
+                }
+            },
+            MaintAct.Clear => Option.Some { value: MaintState {
+                has_target: false,
+                ready: false,
+                ever_clean: false,
+                dirty: 0,
                 repaired: false,
+                had_dirty: false,
+                ticked: false,
             } },
         }
     }
 
-    fn check(m: Self, s: SchedState, mut broken: Vec<verify.FailureId>) {
-        if s.repaired && (s.active || qlen(s.queue) > 0) {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("maintenance-during-task")))
+    fn check(m: Self, s: MaintState, mut broken: Vec<verify.FailureId>) {
+        if s.repaired && !s.has_target {
+            broken.push(verify.FailureId.invariant("maintenance", verify.FailureKind.Custom("repair-without-target")))
         }
-        if s.repaired && !s.has_maint {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("repair-without-target")))
+        if s.repaired && !s.had_dirty {
+            broken.push(verify.FailureId.invariant("maintenance", verify.FailureKind.Custom("repair-when-clean")))
         }
-        if s.active && (s.passes_target < 1 || s.passes_target > 2 || s.passes_done >= s.passes_target) {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("active-pass-state")))
+        if s.ready && !s.ever_clean {
+            broken.push(verify.FailureId.invariant("maintenance", verify.FailureKind.Custom("premature-maintenance")))
         }
-        if qlen(s.queue) > 2 {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("queue-overflow")))
+        if s.has_target && s.dirty == 0 && s.ticked && !s.ready {
+            broken.push(verify.FailureId.invariant("maintenance", verify.FailureKind.Custom("stuck-in-initial")))
         }
-        if qlen(s.queue) >= 1 && (q_front(s.queue) < 1 || q_front(s.queue) > 2) {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("bad-queued-pass")))
-        }
-        if qlen(s.queue) >= 2 && ((s.queue >> 8).to_u8() < 1 || (s.queue >> 8).to_u8() > 2) {
-            broken.push(verify.FailureId.invariant("scheduler", verify.FailureKind.Custom("bad-queued-pass")))
+        if !s.has_target && (s.dirty > 0 || s.ready) {
+            broken.push(verify.FailureId.invariant("maintenance", verify.FailureKind.Custom("idle-dirty-state")))
         }
     }
 }
 
 @tag("formal")
-test "model: maintenance never runs while a task is active or queued" {
-    let good = verify.spec<SchedModel, SchedState, SchedAct>(SchedModel { bug: false }).try_explore(.{ name: "scheduler", deadlock: false })
+test "model: initial pass completes before steady maintenance and idle never repairs" {
+    let good = verify.spec<MaintModel, MaintState, MaintAct>(MaintModel { bug: false }).try_explore(.{ name: "maintenance", deadlock: false })
     if good.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, edges, depth, .. } } {
         assert states > 10
         assert edges > states
@@ -484,9 +455,9 @@ test "model: maintenance never runs while a task is active or queued" {
     } else {
         assert false
     }
-    let bad = verify.spec<SchedModel, SchedState, SchedAct>(SchedModel { bug: true }).try_explore(.{ name: "scheduler", deadlock: false })
+    let bad = verify.spec<MaintModel, MaintState, MaintAct>(MaintModel { bug: true }).try_explore(.{ name: "maintenance", deadlock: false })
     if bad.verdict is verify.Proof.Violated { id, witness, .. } {
-        assert id == verify.FailureId.in_suite("scheduler", "scheduler", verify.FailureKind.Custom("maintenance-during-task"))
+        assert id == verify.FailureId.in_suite("maintenance", "maintenance", verify.FailureKind.Custom("premature-maintenance"))
         assert witness is verify.Witness.Trace { .. }
     } else {
         assert false
