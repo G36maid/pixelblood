@@ -333,6 +333,18 @@ details[open] summary{margin-bottom:8px}
               <input type="number" id="up-mono" value="128" min="1" max="255" aria-label="Mono threshold">
             </span>
           </label>
+          <label class="field">Dither
+            <select id="up-dither">
+              <option value="blue">blue noise</option>
+              <option value="bayer">bayer 8x8</option>
+              <option value="fs">floyd-steinberg</option>
+              <option value="atkinson">atkinson</option>
+              <option value="off">hard threshold</option>
+            </select>
+          </label>
+          <label class="field">BG hex
+            <input type="text" id="up-bg" placeholder="local #120404" maxlength="6" pattern="[0-9a-fA-F]{6}">
+          </label>
         </div>
         <div class="row" style="justify-content:flex-end">
           <button class="btn primary" id="upload-btn" type="submit">GENERATE</button>
@@ -704,6 +716,8 @@ details[open] summary{margin-bottom:8px}
             budget: String(Number($('up-budget').value) || 0),
           });
           if ($('up-mono-on').checked) q.set('mono', String(Math.max(1, Math.min(255, Number($('up-mono').value) || 128))));
+          q.set('dither', $('up-dither').value);
+          { const bg = $('up-bg').value.trim(); if (/^[0-9a-fA-F]{6}$/.test(bg)) q.set('bg', bg); }
           if ($('up-loop').value !== '') q.set('loop', $('up-loop').value);
           res = await fetch('/api/upload?' + q.toString(), { method: 'POST', body });
         }
