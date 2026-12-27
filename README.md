@@ -129,24 +129,21 @@ RWD 版面：電腦（左大畫布 + 右側面板）、平板（畫布在上、�
 - 真 server 的 `/api/canvas.png` 每次約 5 MB（query 不裁切），`/api/events` SSE 開頭 5.8 MB snapshot +
   即時全畫布 diff（實測 >1 MB/s）；`keep`（無 `--live`）不碰這些端點，最省 HTTP 流量。
 
-## 任務佇列與維護模式（本地 server）
+## 維護模式（本地 server）
 
-- **任務**：`POST /api/play?name=<plan>&passes=N&rate=R`（或 `?loop=1` 代表無限，`passes=0` 也代表無限）。
-  server 以 FIFO 佇列處理：目前任務播完自動接下一個；`passes` 用完（或非 loop 的靜態計畫跑完）就結束。
-  `POST /api/stop` 會停目前任務並清空佇列。
-- **維護模式**：`POST /api/maintain?name=<plan>` 把 frame 0（progressive subframe union）像素設為維護目標；`POST /api/maintain?clear=1` 清除。
-  只有在「目前無任務且佇列為空」時才跑維護：dirty-first 掃出被蓋掉的像素，依 redmean 誤差 × age + 藍雜訊 rank 排序，每 100 ms slot 最多修 4,320 px（本地 `apply_pixel`，會產生 diff）。
-  有任務時維護暫停，任務結束後自動恢復 → 「沒任務就是維護，有任務就繼續」。
+本地 server 採用單一 desired-state 模型——「首次繪製（任務）」就是第一次維護 pass：
+
+- **設定目標**：`POST /api/maintain?name=<plan>&rate=R` 把 frame 0（progressive subframe union）像素設為維護目標（`rate` 省略時預設 43,200 px/s；`rate=0` 為不限速）。
+  - **第一次 pass（`initial`）**：dirty-first 掃出尚未吻合的目標像素，依 redmean 誤差 × age（EDF）+ 旋轉藍雜訊 rank 排序，每 100 ms slot 最多繪製 `slot_budget_for(rate)` px（預設 4,320）。
+  - **持續維護（`maintenance`）**：所有目標像素首次吻合（`target_missing == 0`）後自動進入維護狀態；之後被覆寫的像素會在下個 100 ms slot 自動修回。
+- **清除／重置**：`POST /api/maintain?clear=1` 或 `POST /api/stop` 清除目標回到 `idle`；`POST /api/reset` 同時清空畫布與目標；刪除目前目標的計畫檔也會自動清除目標。
 - **狀態**：`GET /api/status` 回傳扁平 JSON：
 
 ```json
-{"mode":"task","task_name":"anim.pxpl","task_frame":5,"task_frames":8,"task_pass":1,"task_passes":1,
- "queue_len":1,"queue_names":"clip.pxpl","target_name":"anim.pxpl",
- "target_total":1024,"target_matched":856,"target_missing":168,"pixels_today":1240}
+{"mode":"maintenance","target_name":"art.pxpl","target_total":1024,"target_matched":1024,"target_missing":0,"maint_rate":43200,"pixels_today":1240}
 ```
 
-`mode` = `task` | `queued` | `maintenance` | `idle`。`target_*` 是目標 frame 0 像素與目前畫布的比對結果；
-維護模式時 `target_*` 改比對維護目標。
+`mode` = `idle` | `initial` | `maintenance`。
 
 ## 本地 server API（`pplab serve`）
 
@@ -157,21 +154,20 @@ RWD 版面：電腦（左大畫布 + 右側面板）、平板（畫布在上、�
 | GET | `/api/canvas.rgb` | `seq`（u64 LE, 8B）+ `width*height*3` raw RGB |
 | GET | `/api/diffs?since=N` | 1B status（0 ok / 1 reset needed）+ `seq`（u64 LE）+ 6-byte diff records |
 | GET | `/api/plans` | 計畫清單＋摘要（frames/duration/total_pixels/avg/peak/loop_play/budget_ok） |
-| GET | `/api/status` | 任務／維護／目標比對狀態（見上） |
+| GET | `/api/status` | 維護階段與目標比對狀態（見上） |
 | GET | `/api/preview?name=x.pxpl` | 目標 frame 0 裁切縮圖 PNG（≤480×360） |
 | POST | `/api/plan?name=x.pxpl` | raw PXPL body；驗證後寫入 `plans/` |
-| POST | `/api/upload?name=x.png&x=..&y=..&width=..&height=..&fps=..&budget=..&mono=..&loop=0\|1` | raw 圖片/GIF/影片 body → server 轉成 `plans/<stem>.pxpl`；`loop` 省略=auto、`1`=loop、`0`=once；`mono` 為 1–255 threshold（省略=off） |
-| POST | `/api/play?name=..&passes=N&rate=R` | 佇列化播放（`passes=0` 或 `loop=1` = 無限；省略 `passes` 時用計畫的 loop flag） |
-| POST | `/api/maintain?name=..`、`/api/maintain?clear=1` | 設定／清除維護目標 |
-| POST | `/api/stop`、`/api/reset` | 停止任務＋清佇列；清畫布＋任務＋維護 |
-| POST | `/api/delete?name=x.pxpl` | 刪除計畫檔 |
+| POST | `/api/upload?name=x.png&x=..&y=..&width=..&height=..&fps=..&budget=..&mono=..&dither=..&bg=..&loop=0\|1` | raw 圖片/GIF/影片 body → server 轉成 `plans/<stem>.pxpl`；`loop` 省略=auto、`1`=loop、`0`=once；`mono` 為 1–255 threshold（省略=off） |
+| POST | `/api/maintain?name=..&rate=R`、`?clear=1` | 設定目標並啟動第一次維護 pass／清除維護目標 |
+| POST | `/api/stop`、`/api/reset` | 清除維護目標；清畫布＋維護目標 |
+| POST | `/api/delete?name=x.pxpl` | 刪除計畫檔（若為目前目標則一併清除） |
 | POST | `/api/ingest` | raw 7-byte 像素記錄（x u16le, y u16le, r, g, b） |
 
 - UDP ingest（預設 `127.0.0.1:9999`）收同樣的 7-byte 記錄；`send`/`keep`/`pixel --udp` 每 512 筆裝成一個 datagram。
 - 6-byte diff record = 3-byte big-endian `idx = y*width+x` + R,G,B（與真 server 的 SSE `px` 批次相同）。
 - diff 歷史是 256 批的環形緩衝（40ms flush → 約 10 秒），太舊的 `since` 會回 status 1。
 - 靜態檔只 serve `/`；`plans/` 與 `web/` 固定相對於執行目錄。HTTP 由 Blood `pkg/http` 的
-  `http.App`（路由）＋ `http.serve_with`（tick 每 4ms drain UDP／推進播放器／維護）提供，沒有手寫 HTTP parser。
+  `http.App`（路由）＋ `http.serve_with`（tick 每 4ms drain UDP／每 100ms 維護 slot）提供，沒有手寫 HTTP parser。
 
 ## PXPL v1 計畫格式
 
@@ -202,8 +198,8 @@ Little-endian。Header 16 bytes：`magic "PXPL"(4) | version=1(1) | flags(1; bit
 ## 測試
 
 ```sh
-make test       # 46 個測試：protocol / pacer / plan builder（sent-state、progressive frame 0）/ media / dithering / alpha / mirror + compact diff + PPX1 / live keep scheduler / server state / task queue / dirty-first maintenance / preview / upload / remote stub + verify.property / verify.Model + E2E
+make test       # protocol / pacer / plan builder（sent-state、progressive frame 0）/ media / dithering / alpha / mirror + compact diff + PPX1 / live keep scheduler / server state / initial-pass + dirty-first maintenance / preview / upload / remote stub + verify.property / verify.Model + E2E
 make test-formal  # verify.property（Tape PBT，含 shrink/replay）與 verify.Model（explore 全狀態、Proved／Violated 反例）
-make test-e2e     # 啟動真的 bin/pplab serve，經 TCP HTTP 測 upload/preview/play/maintain/repair/diff/reset/delete
+make test-e2e     # 啟動真的 bin/pplab serve，經 TCP HTTP 測 upload/preview/maintain（含首次繪製與覆寫修復）/diff/stop/reset/delete
 make lint   # 0 findings
 ```
