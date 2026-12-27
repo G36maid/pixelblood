@@ -2,6 +2,18 @@
 
 Pixelpings tooling written in [Blood](https://blood-lang.org/): convert media into PXPL plans, paint them on a local canvas server with a responsive web panel, and keep them maintained on the real Pixelpings canvas.
 
+## How it works
+
+A plan is an ordered list of pixel frames. Frame 0 is the whole picture; every later frame lists only the pixels that changed.
+
+- **Large first frames are split.** A frame 0 bigger than one slot (4,320 px) is cut into equal slices ordered by a blue-noise pattern, so the image appears all at once instead of filling in from the top.
+- **Only real changes are sent.** Later frames compare against what was last actually painted, not the previous frame. Pixels that did not fit the batch stay queued and go out first next time.
+- **Who goes first.** A pixel waiting longer than `ceil(pending / batch)` slots is treated as overdue and taken first; the rest are ranked by perceptual colour difference times waiting time. Ties are broken by a rotating blue-noise order, and the output is ordered the same way, so updates spread evenly across the picture.
+- **One batch per slot.** The canvas updates in 100 ms batches, so animations top out at 10 fps, 4,320 px per batch (43,200 px/s, 90% of the 48,000 px/s limit). Plans, the local server's maintenance pass and live keep all share this rule.
+- **Mono and dithering.** `--mono` thresholds brightness to black or white; blue noise (default), Bayer 8×8, Floyd–Steinberg and Atkinson spread the edges to avoid banding.
+- **Keeping a plan alive.** `keep` resends frame 0 on a timer with no HTTP traffic. `keep --live` follows the server's display feed and repairs only pixels other people painted over. Its rate adapts: below 75% confirmed pixels it drops (down to 1 px/s), at 90% or more it rises, capped at 90% of the requested rate. Pixels repainted 5 times in a minute get a cooldown (30 s, doubling to 5 min); a blocked source backs off for 2 h, doubling to 24 h.
+- **Local server.** Setting a plan as the target runs its first draw as the first maintenance pass; once every target pixel matches, any pixel overwritten by others is repaired in the next slot.
+
 ## Requirements
 
 - Blood 0.0.23 (`toolchain` is pinned; packages `image` and `http` are fetched on first build)
