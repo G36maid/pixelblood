@@ -294,72 +294,35 @@ test "query_get and safe names" {
     assert !is_safe_plan_name("bad.txt")
 }
 
-test "player applies frames and finishes" {
-    let st = CanvasState.new()
-    let b = PlanBuilder.new(2, 3, false, 0)
-    b.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
-    let plan = parse(move b.finish()?)?
-    let p = Player.new()
-    let now = 1_000_000_000
-    p.enqueue("t.pxpl", move plan, 0, 1, now)
-    tick_player(mut p, mut st, now)
-    assert !p.active
-    assert st.total_pixels == 4
-    let snap = snapshot_rgb(mut st)
-    assert snap[8 + (3 * WIDTH.to_u64() + 2) * 3] == 1
-}
-
-test "player task queue runs FIFO" {
-    let st = CanvasState.new()
-    let b1 = PlanBuilder.new(2, 2, false, 0)
-    b1.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
-    let plan1 = parse(move b1.finish()?)?
-    let b2 = PlanBuilder.new(4, 4, false, 0)
-    b2.add_frame(2, 2, solid_rgb(2, 2, 4, 5, 6), all_ones(4), 0)?
-    let plan2 = parse(move b2.finish()?)?
-    let p = Player.new()
-    let now = 1_000_000_000
-    p.enqueue("one.pxpl", move plan1, 0, 1, now)
-    p.enqueue("two.pxpl", move plan2, 0, 1, now)
-    assert p.active && p.task_name == "one.pxpl" && p.queue.len() == 1
-    tick_player(mut p, mut st, now)
-    assert !p.active && st.total_pixels == 4
-    tick_player(mut p, mut st, now)
-    assert p.task_name == "two.pxpl" && !p.active && p.queue.len() == 0
-    assert st.total_pixels == 8
-}
-
-test "player passes target repeats a static frame" {
-    let st = CanvasState.new()
-    let b = PlanBuilder.new(0, 0, false, 0)
-    b.add_frame(2, 2, solid_rgb(2, 2, 1, 2, 3), all_ones(4), 0)?
-    let plan = parse(move b.finish()?)?
-    let p = Player.new()
-    let now = 1_000_000_000
-    p.enqueue("twice.pxpl", move plan, 0, 2, now)
-    tick_player(mut p, mut st, now)
-    assert p.active && st.total_pixels == 4
-    tick_player(mut p, mut st, now)
-    assert !p.active && st.total_pixels == 8
-}
-
-test "maintenance repairs overwritten pixels and status reports it" {
+test "maintenance runs initial pass, repairs overwrites and clears to idle" {
     let cv = CanvasState.new()
     ensure_canvas(mut cv)
     apply_pixel(mut cv, 5, 5, 100, 0, 0)
     let target = Vec.with_capacity<PxPixel>(1)
     target.push(PxPixel { x: 5, y: 5, r: 0, g: 255, b: 0 })
-    cv.maint_name = "m.pxpl"
-    cv.maint_pixels = target
-    cv.maint_cursor = 0
+    set_maintenance(mut cv, "m.pxpl", move target, SAFE_RATE)
+    let before = status_json_from(mut cv)
+    assert before.contains("\"mode\":\"initial\"")
+    assert before.contains("\"target_missing\":1")
     repair_maintenance(mut cv)
     let o = (5 * WIDTH.to_u64() + 5) * 3
     assert cv.pixels[o] == 0 && cv.pixels[o + 1] == 255 && cv.pixels[o + 2] == 0
-    let p = Player.new()
-    let text = status_json_from(p, mut cv)
-    assert text.contains("\"mode\":\"maintenance\"")
-    assert text.contains("\"target_matched\":1")
-    assert text.contains("\"target_total\":1")
+    let after = status_json_from(mut cv)
+    assert after.contains("\"mode\":\"maintenance\"")
+    assert after.contains("\"target_matched\":1")
+    assert after.contains("\"target_total\":1")
+    assert after.contains("\"target_missing\":0")
+    // overwrite stays in maintenance mode and repairs on the next slot
+    apply_pixel(mut cv, 5, 5, 10, 20, 30)
+    let dirty = status_json_from(mut cv)
+    assert dirty.contains("\"mode\":\"maintenance\"")
+    assert dirty.contains("\"target_missing\":1")
+    repair_maintenance(mut cv)
+    assert cv.pixels[o] == 0 && cv.pixels[o + 1] == 255 && cv.pixels[o + 2] == 0
+    clear_maintenance(mut cv)
+    let idle = status_json_from(mut cv)
+    assert idle.contains("\"mode\":\"idle\"")
+    assert idle.contains("\"target_total\":0")
 }
 
 test "preview png encodes a plan" {
@@ -527,23 +490,26 @@ test "large frame 0 becomes progressive blue-noise subframes" {
     assert maybe_png is .Some(_)
 }
 
-test "player caps default rate to safe slot pacing" {
+test "maintenance paces initial pass by safe slot rate" {
     assert safe_rate(0) == 0
     assert safe_rate(48000) == SAFE_RATE
     assert safe_rate(1000) == 1000
-    assert slot_burst(SAFE_RATE) == 432
     assert slot_budget_for(48000) == SLOT_BUDGET
-    let st = CanvasState.new()
+    let cv = CanvasState.new()
     let b = PlanBuilder.new(0, 0, false, 0)
-    b.add_frame(40, 40, solid_rgb(40, 40, 1, 2, 3), all_ones(1600), 100)?
+    b.add_frame(100, 50, solid_rgb(100, 50, 1, 2, 3), all_ones(5000), 0)?
     let plan = parse(move b.finish()?)?
-    let p = Player.new()
-    let now = 1_000_000_000
-    p.enqueue("t.pxpl", move plan, RATE, 1, now)
-    tick_player(mut p, mut st, now)
-    assert p.active
-    assert p.next_pixel == slot_burst(safe_rate(RATE))
-    assert st.total_pixels == slot_burst(safe_rate(RATE))
+    set_maintenance(mut cv, "t.pxpl", move frame0_pixels(plan), RATE)
+    repair_maintenance(mut cv)
+    assert !cv.maint_ready
+    assert cv.total_pixels == SLOT_BUDGET
+    assert status_json_from(mut cv).contains("\"mode\":\"initial\"")
+    repair_maintenance(mut cv)
+    assert cv.maint_ready
+    assert cv.total_pixels == 5000
+    let done = status_json_from(mut cv)
+    assert done.contains("\"mode\":\"maintenance\"")
+    assert done.contains("\"target_missing\":0")
 }
 
 test "maintenance repairs the only dirty pixel first regardless of index" {

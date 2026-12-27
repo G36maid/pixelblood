@@ -292,12 +292,11 @@ pub fn pixel_of(data: [u8], frame: PxFrame, index: u64) -> PxPixel {
 pub fn summarize(p: Plan) -> PlanSummary {
     let frames = p.frames.len()
     let total: u64 = 0
-    let duration: u64 = 0
+    let duration = p.duration_ms()
     let peak: u64 = 0
     for i in 0..frames {
         let f = p.frames[i]
         total += f.count
-        duration += f.delay_ms.to_u64()
         if f.delay_ms > 0 {
             let pps = f.count * 1000 / f.delay_ms.to_u64()
             if pps > peak {
@@ -447,10 +446,7 @@ pub fn Pacer.take(mut p: Pacer, want: u64) -> u64 needs { std.sys.Clock } {
         let now = std.sys.Clock.now()
         p.refill(now)
         if p.tokens >= target {
-            let avail = p.tokens.to_u64()
-            let n = if avail < want { avail } else { want }
-            p.tokens -= n.to_f64()
-            return n
+            return p.try_take(want, now)
         }
         let need = (target - p.tokens) / p.rate * 1_000_000_000.0
         std.sys.Clock.sleep(std.time.nanos(need.to_u64() + 1000))
@@ -464,15 +460,6 @@ pub fn safe_rate(rate: u64) -> u64 {
         SAFE_RATE
     } else {
         rate
-    }
-}
-
-pub fn slot_burst(rate: u64) -> u64 {
-    if rate == 0 {
-        BURST
-    } else {
-        let b = rate / 100
-        if b < 1 { 1 } else { b }
     }
 }
 
@@ -1246,10 +1233,11 @@ pub struct CanvasState {
     pub last_flush_ns: u64,
     pub maint_name: str,
     pub maint_pixels: Vec<PxPixel>,
-    pub maint_cursor: u64,
     pub maint_age: Vec<u32>,
     pub maint_rot: u64,
     pub maint_tick_ns: u64,
+    pub maint_rate: u64,
+    pub maint_ready: bool,
     pub blue: Vec<u8>,
 }
 
@@ -1265,12 +1253,37 @@ pub fn CanvasState.new() -> CanvasState {
         last_flush_ns: 0,
         maint_name: "",
         maint_pixels: Vec.new<PxPixel>(),
-        maint_cursor: 0,
         maint_age: Vec.new<u32>(),
         maint_rot: 0,
         maint_tick_ns: 0,
+        maint_rate: SAFE_RATE,
+        maint_ready: false,
         blue: blue_noise_table(),
     }
+}
+
+pub fn set_maintenance(mut cv: CanvasState, name: str, move pixels: Vec<PxPixel>, rate: u64) {
+    ensure_canvas(mut cv)
+    let n = pixels.len()
+    cv.maint_name = name.clone()
+    cv.maint_pixels = pixels
+    cv.maint_age = Vec.with_capacity<u32>(n)
+    for _i in 0..n {
+        cv.maint_age.push(0)
+    }
+    cv.maint_rot = 0
+    cv.maint_tick_ns = 0
+    cv.maint_rate = safe_rate(rate)
+    cv.maint_ready = false
+}
+
+pub fn clear_maintenance(mut cv: CanvasState) {
+    cv.maint_name = ""
+    cv.maint_pixels.clear()
+    cv.maint_age.clear()
+    cv.maint_rot = 0
+    cv.maint_tick_ns = 0
+    cv.maint_ready = false
 }
 
 fn ensure_canvas(mut state: CanvasState) {
@@ -1327,13 +1340,6 @@ fn apply_records7(mut state: CanvasState, data: [u8]) -> u64 {
         apply_pixel(mut state, x, y, data[o + 4], data[o + 5], data[o + 6])
     }
     n
-}
-
-fn apply_plan_frame(mut state: CanvasState, data: [u8], frame: PxFrame, from: u64, count: u64) {
-    for k in from..from + count {
-        let px = pixel_of(data, frame, k)
-        apply_pixel(mut state, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
-    }
 }
 
 fn flush(mut state: CanvasState) {
@@ -1397,133 +1403,6 @@ fn diffs_frame(mut state: CanvasState, since: u64) -> Vec<u8> {
     out.into_vec()
 }
 
-pub struct QueuedTask {
-    pub name: str
-    pub plan: Plan
-    pub rate: u64
-    pub passes: u64
-}
-
-pub struct Player {
-    pub active: bool
-    pub task_name: str
-    pub plan: Plan
-    pub pacer: Pacer
-    pub due_ns: u64
-    pub frame_index: u64
-    pub next_pixel: u64
-    pub passes_done: u64
-    pub passes_target: u64
-    pub rate: u64
-    pub queue: Vec<QueuedTask>
-}
-
-pub fn Player.new() -> Player {
-    Player {
-        active: false,
-        task_name: "",
-        plan: Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false },
-        pacer: Pacer.new(0, 1, 0),
-        due_ns: 0,
-        frame_index: 0,
-        next_pixel: 0,
-        passes_done: 0,
-        passes_target: 0,
-        rate: 0,
-        queue: Vec.new<QueuedTask>(),
-    }
-}
-
-fn Player.begin(mut p: Player, move task: QueuedTask, now_ns: u64) {
-    p.active = true
-    p.task_name = task.name
-    p.plan = task.plan
-    let eff = safe_rate(task.rate)
-    p.rate = eff
-    p.pacer = Pacer.new(eff, slot_burst(eff), now_ns)
-    p.due_ns = now_ns
-    p.frame_index = 0
-    p.next_pixel = 0
-    p.passes_done = 0
-    p.passes_target = task.passes
-}
-
-pub fn Player.enqueue(mut p: Player, name: str, move plan: Plan, rate: u64, passes: u64, now_ns: u64) -> () {
-    let target = if passes == 0 && plan.duration_ms() == 0 { 1 } else { passes }
-    let task = QueuedTask { name: name.clone(), plan: plan, rate: rate, passes: target }
-    if !p.active && p.queue.len() == 0 {
-        p.begin(move task, now_ns)
-    } else {
-        // FIFO: newest at the front, pop() takes the oldest from the end.
-        let old = std.mem.take(mut p.queue)
-        let fresh = Vec.with_capacity<QueuedTask>(old.len() + 1)
-        fresh.push(task)
-        for t in move old {
-            fresh.push(t)
-        }
-        p.queue = fresh
-    }
-}
-
-pub fn Player.stop_all(mut p: Player) {
-    p.active = false
-    p.task_name = ""
-    p.passes_done = 0
-    p.passes_target = 0
-    p.queue.clear()
-}
-
-fn pop_task(mut queue: Vec<QueuedTask>) -> Option<QueuedTask> {
-    if queue.len() == 0 {
-        return .None
-    }
-    let result = try queue.pop()
-    result.ok()
-}
-
-fn tick_player(mut p: Player, mut state: CanvasState, now_ns: u64) {
-    if !p.active {
-        if p.queue.len() == 0 {
-            return
-        }
-        let maybe = pop_task(mut p.queue)
-        if maybe is .Some(task) {
-            p.begin(move task, now_ns)
-        } else {
-            return
-        }
-    }
-    let total = p.plan.frame_count()
-    if total == 0 {
-        p.active = false
-        return
-    }
-    let frame = p.plan.frame(p.frame_index)
-    if p.next_pixel == 0 && now_ns < p.due_ns {
-        return
-    }
-    let remaining = frame.count - p.next_pixel
-    let got = p.pacer.try_take(remaining, now_ns)
-    if got == 0 {
-        return
-    }
-    apply_plan_frame(mut state, p.plan.data.view_of(), frame, p.next_pixel, got)
-    p.next_pixel += got
-    if p.next_pixel >= frame.count {
-        p.due_ns += frame.delay_ms.to_u64() * 1_000_000
-        p.next_pixel = 0
-        p.frame_index += 1
-        if p.frame_index >= total {
-            p.passes_done += 1
-            if p.passes_target != 0 && p.passes_done >= p.passes_target {
-                p.active = false
-                return
-            }
-            p.frame_index = 0
-        }
-    }
-}
-
 fn repair_maintenance(mut cv: CanvasState) {
     let n = cv.maint_pixels.len()
     if n == 0 {
@@ -1557,9 +1436,10 @@ fn repair_maintenance(mut cv: CanvasState) {
     }
     let dn = cands.len()
     if dn == 0 {
+        cv.maint_ready = true
         return
     }
-    let limit = SLOT_BUDGET
+    let limit = if cv.maint_rate == 0 { dn } else { slot_budget_for(cv.maint_rate) }
     let p_slices = (dn + limit - 1) / limit
     let due = Vec.with_capacity<u64>(dn)
     let normal = Vec.with_capacity<u64>(dn)
@@ -1599,26 +1479,10 @@ fn repair_maintenance(mut cv: CanvasState) {
         apply_pixel(mut cv, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
         cv.maint_age[i] = 0
     }
-    cv.maint_rot += 1
-}
-
-fn match_plan(plan: Plan, mut cv: CanvasState) -> (u64, u64) {
-    ensure_canvas(mut cv)
-    let f0n = plan_frame0_count(plan)
-    let total: u64 = 0
-    let matched: u64 = 0
-    for fi in 0..f0n {
-        let f = plan.frame(fi)
-        for i in 0..f.count {
-            let px = pixel_of(plan.data.view_of(), f, i)
-            let o = (px.y.to_u64() * WIDTH.to_u64() + px.x.to_u64()) * 3
-            total += 1
-            if cv.pixels[o] == px.r && cv.pixels[o + 1] == px.g && cv.pixels[o + 2] == px.b {
-                matched += 1
-            }
-        }
+    if repaired.len() == dn {
+        cv.maint_ready = true
     }
-    (total, matched)
+    cv.maint_rot += 1
 }
 
 fn match_maintenance(mut cv: CanvasState) -> (u64, u64) {
@@ -1638,80 +1502,36 @@ fn match_maintenance(mut cv: CanvasState) -> (u64, u64) {
 @derive(std.Json)
 pub struct StatusJson {
     pub mode: str,
-    pub task_name: str,
-    pub task_frame: u64,
-    pub task_frames: u64,
-    pub task_pass: u64,
-    pub task_passes: u64,
-    pub queue_len: u64,
-    pub queue_names: str,
     pub target_name: str,
     pub target_total: u64,
     pub target_matched: u64,
     pub target_missing: u64,
+    pub maint_rate: u64,
     pub pixels_today: u64,
 }
 
-fn queue_names_text(queue: Vec<QueuedTask>) -> str {
-    let b = std.bytes.Bytes.with_capacity(64)
-    let n = queue.len()
-    for k in 0..n {
-        let i = n - 1 - k
-        if k > 0 {
-            b.push_str(",")
-        }
-        b.push_str(queue[i].name)
-    }
-    b.to_str() ?? ""
-}
-
-fn status_json_from(p: Player, mut cv: CanvasState) -> str {
+fn status_json_from(mut cv: CanvasState) -> str {
     ensure_canvas(mut cv)
-    let qlen = p.queue.len()
-    let qnames = queue_names_text(p.queue)
-    let mode = if p.active {
-        "task"
-    } else if qlen > 0 {
-        "queued"
-    } else if cv.maint_pixels.len() > 0 {
-        "maintenance"
-    } else {
+    let (total, matched) = match_maintenance(mut cv)
+    let missing = total - matched
+    if total > 0 && missing == 0 {
+        cv.maint_ready = true
+    }
+    let mode = if total == 0 {
         "idle"
-    }
-    let total_frames = if p.active { p.plan.frame_count() } else { 0 }
-    let shown = if p.active {
-        if p.frame_index < total_frames { p.frame_index + 1 } else { total_frames }
+    } else if !cv.maint_ready {
+        "initial"
     } else {
-        0
+        "maintenance"
     }
-    let (total, matched) = if p.active {
-        match_plan(p.plan, mut cv)
-    } else if qlen == 0 && cv.maint_pixels.len() > 0 {
-        match_maintenance(mut cv)
-    } else {
-        (0u64, 0u64)
-    }
-    let task_name = if p.active { p.task_name.clone() } else { "" }
-    let target_name = if p.active {
-        p.task_name.clone()
-    } else if qlen == 0 && cv.maint_pixels.len() > 0 {
-        cv.maint_name.clone()
-    } else {
-        ""
-    }
+    let target_name = if total > 0 { cv.maint_name.clone() } else { "" }
     let s = StatusJson {
         mode: mode,
-        task_name: task_name,
-        task_frame: shown,
-        task_frames: total_frames,
-        task_pass: if p.active { p.passes_done + 1 } else { 0 },
-        task_passes: if p.active { p.passes_target } else { 0 },
-        queue_len: qlen,
-        queue_names: qnames,
         target_name: target_name,
         target_total: total,
         target_matched: matched,
-        target_missing: total - matched,
+        target_missing: missing,
+        maint_rate: cv.maint_rate,
         pixels_today: cv.total_pixels,
     }
     std.json.encode(s)
@@ -1975,7 +1795,7 @@ fn build_upload_plan(name: str, data: Vec<u8>, opts: PlanOptions) -> Option<Vec<
     maybe
 }
 
-layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.sync.Shared<std.sync.Mutex<Player>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/api/config", 1)?
@@ -1983,7 +1803,6 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
         b.add(.Get, "/api/diffs", 3)?
         b.add(.Get, "/api/plans", 4)?
         b.add(.Post, "/api/plan", 5)?
-        b.add(.Post, "/api/play", 6)?
         b.add(.Post, "/api/stop", 7)?
         b.add(.Post, "/api/reset", 8)?
         b.add(.Post, "/api/ingest", 9)?
@@ -2013,9 +1832,7 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
             return http.Response.text(200, plans_json("plans")).with_content_type("application/json; charset=utf-8")
         }
         if rid == 10 {
-            let text = std.sync.Shared.with_mutex(player, { p => {
-                std.sync.Shared.with_mutex(canvas, { mut cv => status_json_from(p, mut cv) })
-            } })
+            let text = std.sync.Shared.with_mutex(canvas, { mut cv => status_json_from(mut cv) })
             return http.Response.text(200, text).with_content_type("application/json; charset=utf-8")
         }
         let query = std.text.from_utf8_slice(req.query()) ?? ""
@@ -2080,52 +1897,16 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
             }
             return http.Response.text(200, "ok\n")
         }
-        if rid == 6 {
-            let maybe_name = query_get(query, "name")
-            if maybe_name is .None {
-                return http.Response.text(400, "missing name\n")
-            }
-            let name = maybe_name ?? ""
-            if !is_safe_plan_name(name) {
-                return http.Response.text(400, "bad plan name\n")
-            }
-            let path = "plans/$name"
-            let data = std.sys.Fs.read(path) ?? Vec.new<u8>()
-            let result = try parse(move data)
-            let maybe_plan = result.ok()
-            if maybe_plan is .None {
-                return http.Response.text(404, "plan not found or invalid\n")
-            }
-            let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
-            let passes = if query_get(query, "passes") is .Some(_) {
-                query_u64(query, "passes", 1)
-            } else if query_get(query, "loop") is .Some(_) {
-                let lv = query_u64(query, "loop", 0)
-                if lv != 0 { 0 } else { 1 }
-            } else if plan.loop_play {
-                0
-            } else {
-                1
-            }
-            let rate = query_u64(query, "rate", RATE)
-            let now = std.sys.Clock.now()
-            let _ = std.sync.Shared.with_mutex(player, { mut p => p.enqueue(name.clone(), move plan, rate, passes, now) })
-            return http.Response.text(200, "ok\n")
-        }
         if rid == 7 {
-            let _ = std.sync.Shared.with_mutex(player, { mut p => p.stop_all() })
+            let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
+                clear_maintenance(mut cv)
+            } })
             return http.Response.text(200, "ok\n")
         }
         if rid == 8 {
-            let _ = std.sync.Shared.with_mutex(player, { mut p => p.stop_all() })
             let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
                 reset_state(mut cv)
-                cv.maint_name = ""
-                cv.maint_pixels.clear()
-                cv.maint_cursor = 0
-                cv.maint_age.clear()
-                cv.maint_rot = 0
-                cv.maint_tick_ns = 0
+                clear_maintenance(mut cv)
             } })
             return http.Response.text(200, "ok\n")
         }
@@ -2197,16 +1978,11 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
         }
         if rid == 13 {
             let maybe_clear = query_get(query, "clear")
-            if maybe_clear is .Some(cv) {
+            if maybe_clear is .Some(_) {
                 let s = maybe_clear ?? ""
                 if s == "1" || s == "true" {
                     let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
-                        cv.maint_name = ""
-                        cv.maint_pixels.clear()
-                        cv.maint_cursor = 0
-                        cv.maint_age.clear()
-                        cv.maint_rot = 0
-                        cv.maint_tick_ns = 0
+                        clear_maintenance(mut cv)
                     } })
                     return http.Response.text(200, "ok\n")
                 }
@@ -2227,18 +2003,10 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
                 return http.Response.text(404, "plan not found or invalid\n")
             }
             let plan = maybe_plan ?? Plan { data: Vec.new<u8>(), frames: Vec.new<PxFrame>(), loop_play: false }
+            let rate = query_u64(query, "rate", SAFE_RATE)
             let pixels = frame0_pixels(plan)
             let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
-                ensure_canvas(mut cv)
-                cv.maint_name = name.clone()
-                cv.maint_pixels = pixels
-                cv.maint_cursor = 0
-                cv.maint_age = Vec.with_capacity<u32>(cv.maint_pixels.len())
-                for _i in 0..cv.maint_pixels.len() {
-                    cv.maint_age.push(0)
-                }
-                cv.maint_rot = 0
-                cv.maint_tick_ns = 0
+                set_maintenance(mut cv, name.clone(), move pixels, rate)
             } })
             return http.Response.text(200, "ok\n")
         }
@@ -2258,28 +2026,30 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
             if !ok {
                 return http.Response.text(404, "plan not found\n")
             }
+            let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
+                if cv.maint_name == name {
+                    clear_maintenance(mut cv)
+                }
+            } })
             return http.Response.text(200, "ok\n")
         }
         http.Response.text(404, "not found\n")
     }
 }
 
-fn tick_lab(_now: u64, udp_raw: i32, canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.sync.Shared<std.sync.Mutex<Player>>) -> http.TickAction needs { std.os.Libc, std.sys.Clock } {
+fn tick_lab(_now: u64, udp_raw: i32, canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>) -> http.TickAction needs { std.os.Libc, std.sys.Clock } {
     let now_ns = std.sys.Clock.now()
-    let _ = std.sync.Shared.with_mutex(player, { mut p => {
-        let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
-            ensure_canvas(mut cv)
-            drain_udp_raw(udp_raw, mut cv)
-            tick_player(mut p, mut cv, now_ns)
-            if !p.active && p.queue.len() == 0 && now_ns >= cv.maint_tick_ns + SLOT_MS * 1_000_000 {
-                repair_maintenance(mut cv)
-                cv.maint_tick_ns = now_ns
-            }
-            if now_ns >= cv.last_flush_ns + 40_000_000 {
-                flush(mut cv)
-                cv.last_flush_ns = now_ns
-            }
-        } })
+    let _ = std.sync.Shared.with_mutex(canvas, { mut cv => {
+        ensure_canvas(mut cv)
+        drain_udp_raw(udp_raw, mut cv)
+        if cv.maint_pixels.len() > 0 && now_ns >= cv.maint_tick_ns + SLOT_MS * 1_000_000 {
+            repair_maintenance(mut cv)
+            cv.maint_tick_ns = now_ns
+        }
+        if now_ns >= cv.last_flush_ns + 40_000_000 {
+            flush(mut cv)
+            cv.last_flush_ns = now_ns
+        }
     } })
     .Continue
 }
@@ -3385,11 +3155,9 @@ pub fn usage() needs { std.sys.Stdio } {
 
 pub fn main() -> u8 {
     let canvas = std.sync.Shared.new_mutex<CanvasState>(CanvasState.new())
-    let player = std.sync.Shared.new_mutex<Player>(Player.new())
     let tick_canvas = std.sync.Shared.share(canvas)
-    let tick_player = std.sync.Shared.share(player)
-    let code = provide { std.os.Libc, http.Client.Host, LabApp(canvas, player) } {
-        let code = try { run_cli(tick_canvas, tick_player)? } catch {
+    let code = provide { std.os.Libc, http.Client.Host, LabApp(canvas) } {
+        let code = try { run_cli(tick_canvas)? } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("pplab: network error (errno $code)")
                 1
@@ -3422,13 +3190,11 @@ pub fn main() -> u8 {
         code
     }
     std.sync.Shared.release_mutex(move tick_canvas)
-    std.sync.Shared.release_mutex(move tick_player)
     std.sync.Shared.release_mutex(move canvas)
-    std.sync.Shared.release_mutex(move player)
     code
 }
 
-fn run_cli(tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, tick_player: std.sync.Shared<std.sync.Mutex<Player>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, http.App } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
+fn run_cli(tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client, http.App } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero, PlanError, BuildError, MediaError, http.ClientError } {
     let args = std.os.args()
     if args.len() < 1 {
         usage()
@@ -3441,7 +3207,7 @@ fn run_cli(tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, tick_playe
         return cmd_info(args)?
     }
     if args[0] == "serve" {
-        return cmd_serve(args, tick_canvas, tick_player)?
+        return cmd_serve(args, tick_canvas)?
     }
     if args[0] == "send" {
         return cmd_send(args)?
@@ -3602,7 +3368,7 @@ fn cmd_info(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { st
     0
 }
 
-fn cmd_serve(args: Vec<str>, tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, tick_player: std.sync.Shared<std.sync.Mutex<Player>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.os.Errno } {
+fn cmd_serve(args: Vec<str>, tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll, http.App } fails { std.os.Errno } {
     let port: u64 = 8000
     let udp_port: u64 = 9999
     let bind_all = false
@@ -3656,7 +3422,7 @@ fn cmd_serve(args: Vec<str>, tick_canvas: std.sync.Shared<std.sync.Mutex<CanvasS
     let addr = if bind_all { http.ANY_ADDR } else { http.LOOPBACK }
     let opts = http.ServeOptions { tick_ms: .Some(4), addr: addr, config: config }
     let code = try {
-        let _ = http.serve_with(port.to_u16(), opts, { now => tick_lab(now, udp_raw, tick_canvas, tick_player) })?
+        let _ = http.serve_with(port.to_u16(), opts, { now => tick_lab(now, udp_raw, tick_canvas) })?
         0
     } catch {
         std.sys.IoError { .. } => {
