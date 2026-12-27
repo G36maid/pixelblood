@@ -404,3 +404,262 @@ test "http_get_bytes fails on non-2xx status" {
         assert result.is_err()
     }
 }
+
+// ------------------------------------------------------- optimised pipeline
+
+test "blue noise table is a 64x64 full-range threshold tile" {
+    let t = blue_noise_table()
+    assert t.len() == 4096
+    let hist = Vec.filled<u32>(256, 0)
+    for i in 0..t.len() {
+        hist[t[i].to_u64()] += 1
+    }
+    for v in 0..256 {
+        assert hist[v] == 16
+    }
+    // tiling is stable and lookup is wrapped
+    assert blue_rank(t.view_of(), 64, 0) == blue_rank(t.view_of(), 0, 0)
+    assert blue_rank(t.view_of(), 65, 66) == t[129]
+}
+
+test "redmean colour error ranks larger changes higher and is symmetric" {
+    let a = color_error(0, 0, 0, 10, 10, 10)
+    let b = color_error(0, 0, 0, 200, 200, 200)
+    assert b > a && a > 0
+    assert color_error(3, 4, 5, 90, 100, 110) == color_error(90, 100, 110, 3, 4, 5)
+    assert color_error(1, 2, 3, 1, 2, 3) == 0
+}
+
+fn gray_rgba(w: u32, h: u32, v: u8) -> image.Image {
+    let n = w.to_u64() * h.to_u64()
+    let px = Vec.with_capacity<u8>(n * 4)
+    for _i in 0..n {
+        px.push(v)
+        px.push(v)
+        px.push(v)
+        px.push(255)
+    }
+    image.Image { w: w, h: h, pixels: px }
+}
+
+test "mono dithering modes produce only black and white with both present" {
+    let modes = [DITHER_OFF, DITHER_BLUE, DITHER_BAYER, DITHER_FS, DITHER_ATKINSON]
+    for m in 0..modes.len() {
+        let opts = PlanOptions.default()
+        opts.mono = true
+        opts.threshold = 128
+        opts.dither = modes[m]
+        let (rgb, mask) = convert_rgba(gray_rgba(8, 8, 100), false, opts)
+        let whites: u32 = 0
+        let blacks: u32 = 0
+        for i in 0..64 {
+            let o = i * 3
+            let r = rgb[o]
+            let g = rgb[o + 1]
+            let b = rgb[o + 2]
+            assert (r == 0 && g == 0 && b == 0) || (r == 255 && g == 255 && b == 255)
+            if r == 255 {
+                whites += 1
+            } else {
+                blacks += 1
+            }
+            assert mask[i] == 1
+        }
+        if modes[m] == DITHER_OFF {
+            assert blacks == 64
+        } else {
+            assert whites > 0 && blacks > 0
+        }
+    }
+}
+
+test "bg option controls alpha compositing colour" {
+    let img = image.Image { w: 1, h: 1, pixels: byte_vec([0, 0, 255, 128]) }
+    let opts = PlanOptions.default()
+    opts.bg_r = 0x0b
+    opts.bg_g = 0x10
+    opts.bg_b = 0x26
+    let (rgb, mask) = convert_rgba(img, false, opts)
+    assert mask[0] == 1
+    // r=(0*128+11*127+127)/255=5, g=(0+16*127+127)/255=8, b=(255*128+38*127+127)/255=147
+    assert rgb[0] == 5 && rgb[1] == 8 && rgb[2] == 147
+}
+
+test "plan builder keeps dropped changes pending for the next frame" {
+    let b = PlanBuilder.new(0, 0, false, 1)
+    b.add_frame(2, 1, solid_rgb(2, 1, 0, 0, 0), all_ones(2), 100)?
+    let rgb1 = solid_rgb(2, 1, 0, 0, 0)
+    rgb1[0] = 10
+    rgb1[1] = 10
+    rgb1[2] = 10
+    rgb1[3] = 200
+    rgb1[4] = 200
+    rgb1[5] = 200
+    b.add_frame(2, 1, rgb1.clone(), all_ones(2), 100)?
+    b.add_frame(2, 1, rgb1, all_ones(2), 100)?
+    let plan = parse(move b.finish()?)?
+    assert plan.frame_count() == 3
+    assert plan.frame(1).count == 1
+    let p1 = pixel_of(plan.data.view_of(), plan.frame(1), 0)
+    assert p1.x == 1 && p1.r == 200
+    assert plan.frame(2).count == 1
+    let p2 = pixel_of(plan.data.view_of(), plan.frame(2), 0)
+    assert p2.x == 0 && p2.r == 10
+}
+
+test "large frame 0 becomes progressive blue-noise subframes" {
+    let w: u32 = 100
+    let h: u32 = 50
+    let n = w.to_u64() * h.to_u64()
+    let b = PlanBuilder.new(10, 20, false, 0)
+    b.add_frame(w, h, solid_rgb(w, h, 7, 8, 9), all_ones(n), 0)?
+    let plan = parse(move b.finish()?)?
+    assert plan_frame0_count(plan) == 2
+    assert plan.frame_count() == 2
+    assert plan.frame(0).count == SLOT_BUDGET
+    assert plan.frame(0).delay_ms == SLOT_MS.to_u32()
+    assert plan.frame(1).count == n - SLOT_BUDGET
+    assert plan.frame(1).delay_ms == SLOT_MS.to_u32()
+    assert frame0_pixels(plan).len() == n
+    let s = summarize(plan)
+    assert s.budget_ok
+    let maybe_png = preview_png(plan)
+    assert maybe_png is .Some(_)
+}
+
+test "player caps default rate to safe slot pacing" {
+    assert safe_rate(0) == 0
+    assert safe_rate(48000) == SAFE_RATE
+    assert safe_rate(1000) == 1000
+    assert slot_burst(SAFE_RATE) == 432
+    assert slot_budget_for(48000) == SLOT_BUDGET
+    let st = CanvasState.new()
+    let b = PlanBuilder.new(0, 0, false, 0)
+    b.add_frame(40, 40, solid_rgb(40, 40, 1, 2, 3), all_ones(1600), 100)?
+    let plan = parse(move b.finish()?)?
+    let p = Player.new()
+    let now = 1_000_000_000
+    p.enqueue("t.pxpl", move plan, RATE, 1, now)
+    tick_player(mut p, mut st, now)
+    assert p.active
+    assert p.next_pixel == slot_burst(safe_rate(RATE))
+    assert st.total_pixels == slot_burst(safe_rate(RATE))
+}
+
+test "maintenance repairs the only dirty pixel first regardless of index" {
+    let cv = CanvasState.new()
+    ensure_canvas(mut cv)
+    let target = Vec.with_capacity<PxPixel>(300)
+    for i in 0..300 {
+        target.push(PxPixel { x: i.to_u16(), y: 0, r: 1, g: 2, b: 3 })
+    }
+    // keep the first 299 matching the canvas background and make only index 299 wrong
+    for i in 0..299 {
+        let p = target[i]
+        apply_pixel(mut cv, p.x.to_u32(), p.y.to_u32(), p.r, p.g, p.b)
+    }
+    cv.maint_name = "dirty.pxpl"
+    cv.maint_pixels = target
+    repair_maintenance(mut cv)
+    let o = 299 * 3
+    assert cv.pixels[o] == 1 && cv.pixels[o + 1] == 2 && cv.pixels[o + 2] == 3
+}
+
+test "compact diff decodes deltas and applies to mirror pixels" {
+    // count=2, idx0=5, delta1=4 -> idx1=10; R=[1,2], G=[3,4], B=[5,6]
+    let diff = byte_vec([2, 5, 4, 1, 2, 3, 4, 5, 6])
+    let maybe = decode_compact_diff(diff.view_of())
+    let .Some(changed) = maybe else { assert false; return }
+    assert changed.len() == 2
+    assert changed[0].x == 5 && changed[0].y == 0 && changed[0].r == 1 && changed[0].g == 3 && changed[0].b == 5
+    assert changed[1].x == 10 && changed[1].y == 0 && changed[1].r == 2 && changed[1].g == 4 && changed[1].b == 6
+    let pixels = Vec.filled<u8>(40, 0)
+    apply_pixels_rgb(mut pixels, changed.view_of())
+    assert pixels[15] == 1 && pixels[16] == 3 && pixels[17] == 5
+    assert pixels[30] == 2 && pixels[31] == 4 && pixels[32] == 6
+    // truncated / malformed diffs are rejected
+    assert decode_compact_diff(byte_vec([2, 5, 4, 1])).is_none()
+    assert decode_compact_diff(Vec.new<u8>()).is_none()
+}
+
+test "ppx1 parser splits header and frames across arbitrary chunks" {
+    let raw = std.bytes.Bytes.with_capacity(64)
+    raw.push_str("PPX1")
+    raw.push_byte(4)
+    raw.push_str("abcd")
+    raw.push_byte(STREAM_PX)
+    raw.push_u64_be(7)
+    raw.push_u32_be(4)
+    raw.push_bytes(byte_vec([1, 2, 3, 4]))
+    raw.push_byte(STREAM_SNAPSHOT)
+    raw.push_u64_be(8)
+    raw.push_u32_be(2)
+    raw.push_bytes(byte_vec([9, 8]))
+    let data = raw.into_vec()
+    let parser = Ppx1Parser.new()
+    let first = parser.push(data.view_of()[0..3])
+    let .Some(f0) = first else { assert false; return }
+    assert f0.len() == 0
+    assert !parser.header_done
+    let second = parser.push(data.view_of()[3..9])
+    let .Some(f1) = second else { assert false; return }
+    assert parser.header_done && parser.epoch == "abcd"
+    assert f1.len() == 0
+    let third = parser.push(data.view_of()[9..26])
+    let .Some(f2) = third else { assert false; return }
+    assert f2.len() == 1
+    assert f2[0].kind == STREAM_PX && f2[0].seq == 7 && f2[0].payload.len() == 4
+    let fourth = parser.push(data.view_of()[26..data.len()])
+    let .Some(f3) = fourth else { assert false; return }
+    assert f3.len() == 1
+    assert f3[0].kind == STREAM_SNAPSHOT && f3[0].seq == 8 && f3[0].payload.len() == 2
+    let bad = Ppx1Parser.new()
+    assert bad.push(byte_vec([1, 2, 3, 4, 5]).view_of()) is .None
+}
+
+test "live keep plans interleaved slots, honours inflight and blocks /64" {
+    let desired = Vec.with_capacity<PxPixel>(2)
+    desired.push(PxPixel { x: 0, y: 0, r: 255, g: 0, b: 0 })
+    desired.push(PxPixel { x: 1, y: 0, r: 10, g: 0, b: 0 })
+    let now: u64 = 1_000_000_000
+    let lk = LiveKeep.new(move desired, now)
+    let mirror = Vec.filled<u8>(9, 0)
+    // budget 1: highest colour error first
+    let first = lk.plan_slot(mirror.view_of(), now, 1)
+    assert first.len() == 1 && first[0].r == 255
+    // the same pixel is in flight, so the next slot picks the other one
+    let second = lk.plan_slot(mirror.view_of(), now, 1)
+    assert second.len() == 1 && second[0].r == 10
+    // a feed update with our desired colour confirms and clears the inflight marker
+    let changed = Vec.with_capacity<PxPixel>(1)
+    changed.push(PxPixel { x: 0, y: 0, r: 255, g: 0, b: 0 })
+    lk.on_feed(changed.view_of(), now + 100_000_000)
+    assert lk.last_confirm_ns == now + 100_000_000
+    assert lk.sent_unconfirmed == 0
+    assert lk.inflight[0] == 0
+    // simulate an ignored /64: 300 unconfirmed sends, no confirmation for 20s, feed is busy
+    lk.last_confirm_ns = now
+    lk.last_feed_change_ns = now + 25_000_000_000
+    lk.sent_unconfirmed = 300
+    let block_at = now + 30_000_000_000
+    let blocked = lk.plan_slot(mirror.view_of(), block_at, 10)
+    assert blocked.len() == 0
+    assert lk.blocked_events == 1
+    assert lk.rest_until_ns == block_at + BLOCK_REST_NS
+    assert lk.rest_ns == BLOCK_REST_NS * 2
+    // while resting nothing is sent
+    let resting = lk.plan_slot(mirror.view_of(), block_at + 1000, 10)
+    assert resting.len() == 0
+    // after the rest it resumes
+    let resumed = lk.plan_slot(mirror.view_of(), block_at + BLOCK_REST_NS + 1, 10)
+    assert resumed.len() > 0
+}
+
+test "parse_bg_hex reads the target background colour" {
+    let text = "{\"background\":\"0b1026\",\"rate\":48000}"
+    let maybe = parse_bg_hex(text)
+    let .Some(bg) = maybe else { assert false; return }
+    assert bg.0 == 0x0b && bg.1 == 0x10 && bg.2 == 0x26
+    assert parse_bg_hex("{\"width\":1}") is .None
+    assert parse_bg_hex("{\"background\":\"zzzzzz\"}") is .None
+}

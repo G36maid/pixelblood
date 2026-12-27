@@ -9,6 +9,142 @@ pub const BG_G: u8 = 4
 pub const BG_B: u8 = 4
 pub const DEFAULT_SERVER: str = "https://pixelpings.ffmuc.net"
 
+
+pub const SLOT_MS: u64 = 100
+pub const SAFE_RATE: u64 = RATE * 9 / 10
+pub const SLOT_BUDGET: u64 = SAFE_RATE * SLOT_MS / 1000
+pub const INFLIGHT_NS: u64 = 2_000_000_000
+pub const BLOCK_WINDOW_NS: u64 = 20_000_000_000
+pub const BLOCK_MIN_SENT: u64 = 300
+pub const BLOCK_REST_NS: u64 = 2 * 3600 * 1_000_000_000
+pub const BLOCK_REST_MAX_NS: u64 = 24 * 3600 * 1_000_000_000
+pub const DITHER_OFF: u8 = 0
+pub const DITHER_BLUE: u8 = 1
+pub const DITHER_BAYER: u8 = 2
+pub const DITHER_FS: u8 = 3
+pub const DITHER_ATKINSON: u8 = 4
+pub const REAL_BG_R: u8 = 0x0b
+pub const REAL_BG_G: u8 = 0x10
+pub const REAL_BG_B: u8 = 0x26
+
+pub const BAYER8: [u8; 64] = [
+    2, 130, 34, 162, 10, 138, 42, 170,
+    194, 66, 226, 98, 202, 74, 234, 106,
+    50, 178, 18, 146, 58, 186, 26, 154,
+    242, 114, 210, 82, 250, 122, 218, 90,
+    14, 142, 46, 174, 6, 134, 38, 166,
+    206, 78, 238, 110, 198, 70, 230, 102,
+    62, 190, 30, 158, 54, 182, 22, 150,
+    254, 126, 222, 94, 246, 118, 214, 86,
+]
+
+// 64x64 void-and-cluster blue-noise threshold tile (toroidal, values 0..255).
+fn blue_noise_hex() -> str {
+    """
+        59a0b251c48116e6407de0911584a90af4485d16ba8a26fec770b04019fac3279f603bb16f08a5cd94b747345bc4076f5726c7354f7cd2bb6f25faaa1fb7f7e5
+        273eef0b90f4a82b65a4c0345ee83a6b9724cae34dee7c385809f28091ab730f8af47bdc14f94a731c81c9139ae73bf5cda18974d9a61d9c0d889860803371ad
+        1a80bc33601e73d14f01f67127d6bb1bd13388723e621ab5a2e423ce4cea39d3b8502f95c2648e31def46ba8d778af2e16e14701642bf35dcee53fd8134cd38e
+        cce1976ed645b1eb88ca1dae9d528b77b3e9a602c298decc76319abc5c07a3661ce602a74223e7ab035d2b8b500f65937e5eb5fbc18f3ab54d762cc2f1a20a64
+        465302c5fa9e0935945b3d7fee0845fc5f1054f9af2d11518d4568157b2bdc4581c85ef285d556ba9940c21efb44bdf0d538209912de8208ec1ab16c5786bffc
+        77aa178628597cc115feb764cd18de2c953d7d23d2856de705fad4afefc18efd9b2973b618367810ceee7db1df9f270451a9ea6d5543ab66c68c9d003be62836
+        b8f165e53db5de4b6dd92a4a91bda76bc6d9a16846f237a7c4205787364f6e13b03ce24d9f6aff884c673509705b83c6748bcb2c7bd0f7243454fed07baf109b
+        20d32ea4920ef422a9990be372355504f21b8cb9095995b47a3f9cdd00a522d0580b8dd306c3dd2a1aa4d68dc93be7ad184809a0ba179573a6d846226491de5b
+        8c437d4fcb725f8acf3b82a31ef88979af4e34eec9dc142960ec1271c9f463e97ebff8265aa94593b4eb5323f90d9630daff63ed36e25c04e8800ebcee4cc96f
+        e2c00bfd15bb30ec0353f1b65ed543bf28e15f1876844efecf8bba2c823d95b42f476c987a33f0620175bd9c644ab96c589125af834ec43eb2689631a3163d05
+        9d58a86ad99747b07a69c83110ea930cd16f99ac40a2c06d0749e255ab1a4c0ce0a315eabb1dca7fe02f4115db7bf21acfc0437010d88d2bf31acd57dc7ab3f2
+        1c34e8263b811be2bf13449d7e2766a53986e903f6301f94ae369e69fcd8c57589cc623fd98a115597c5f687af29a03c8500e09bf51e629dbf764389fb662a85
+        71b88fc752f4a25a2b90fbcf55b2c4ff5220bb48c765dae77918d324098f5f26f73502ac4e6efb3da80e6d5cd00752e876a73255b77ad14909e4ae2106c351d5
+        455f0178aed00771d6aa1d6ce400467813d75c748f12553eb85eec7fbe37ea9c54b97ff2219cb4d425ee4d36e38dc8b524f866c90a3aaafd85355fd4993aa7f6
+        c99bee1442658b36ed4f3c889834dda08bf1b129d4a885f402c98c42a56fb1451cdd6791c82e0762778fbba11e7045620e954881ec246e5416a371bae9148e0c
+        2281d82ebefe219ec47b08f6bd5c1aca67370a98fa356b259b4c2df657140684cea40c415be684c247dc0c7efdac31eddbbd1ad78db3e096c7ef2745567d6be4
+        503aa65995e1490eb1df6329af81ec26ab44e57f510dcee1ac75b61cd1e5c1fa732cebbc78d738a418ea2e59c3039a8655712da15c430c2f65d80193fac12ead
+        bbfa6d1b7db46f85581799d24b0b6e9256ba701ec2b4468e610bde677b934d6037975213ab1dfe546bb19740d76916d13da9fb03c376f3ba4c8979b01d3fdd62
+        048ccbe70639d727cdef4175e4c13efcce05da9e5de97a1bf233c2a03c2aaa1fb4d987f3486e9200d0861ff57a4cf2b3217de45136d3821fa839e35dcba18417
+        9b432a4ec261f7a433ba901ba62d9c168331f08b3b2aa3c8408451fe008addee086ac5259fcd2bb7ec3561b9a628905ec60f6a96ae12629ad00ef52b096fecd2
+        77f4b0839f108f507901675af37c52e063a7491069fc0457d89723b2cd6349c8813d5b0ee37e5d429d7612e30acb37e89e49d78923e6fd45c17450b897483455
+        250bdb69ed40e21ec7fdad38d507c9b22276c7b6d293ad72b90e6ce4189d7712a4fc90b136bef60ade4fc28d446c8305bd2df33cc870562f178c64d67effbfa8
+        92b95b3215beaa6c8844e625bc6c8b40f997541d7c4315e230ef7f5a42f532bc542cd5734d196883ac27f95aa2d5ff55751363b604a591b3daf0a63b1f1061e1
+        197148d39878592dd10f9e81964a11e33401d9e82cf364894ba5c628ad86df6f1de69a03eda2d49119d8723117b52294acdd864f7cdf0f407f2706e4b2c88830
+        cfa1fc8721f505deb5635219daf661a1bb6b865e9ebccb20d63c0592d35107b3cc624187c2582d3cc8499981e5653fed33cea0f8295fecca6b599f47916d50ed
+        7ec1083bb2ca4a913bf9c17333ad277ad14414af3a0a705698fb6273f0213a8df87d11af23f979b863f102bfaa104fc56e18441fc038991cbcf5cf772af80041
+        592866e6556ea08024a703ebc98f1a53f194c5ff4f8ee9ab0f7db414be9c6aa74828c7df6c4707e9a7225639d0f57d8c045fe992d475ab4a89340db75dd69caf
+        1195daa80f31f117e16b487f593fe7b40a2f7623dc7f2ac336e14a2ce75bd90eee579f3693d79b14896eda8f742b9de0b6a77e540b65fe02dd5497ea178237e7
+        73f24c7b8ed4bc5cc6972cb80ba3cf8467e15aa5ce0246f66a9dd08c3e82c43276b7e81a825db1cb314cfda40c5c1e4630fbc93cb8e52d82b0226941a8c621bb
+        44ca2eb71f4274073cf5d78cfd6e244a9c39bb1a6c945fb7172257a803fe1c95d205694efc0e3f75e3b91844cbefbcd6690d259d8b15a45ad2c3f775e051648c
+        16a003ff64e7aa8853af1c6236dd13c1f4068af83feba1d78879f2b9704fb162448aabcf29bded205782972d6aad87539776ed4cdb7043ef7a3812902d06f9d7
+        6e5c83c65196da28ce7a0d4d997cb05dd478ae52c02e114f38df0bc729dc7def25e03978a38e66d8aa08c2e77b013613e2b05dbe33cd2096084da1b6d17ca533
+        efde3bae0d3614f3669eeabbcbef2b8f4311e4248374aac5689245619a3a0da4c012f35ac601489d38f8604dd391f7c741811d0386f9b161beeb671f5a4794b3
+        531b90ea70a38148c335236d400455a96c339b61ccdd08fd27e9a514f88dcb56724a991c32f68416ca7725a63f1c65a32ad2f1a76a520f7eda3188fcc1e40f25
+        b979d02ac0f95cb40090d7a688e21ffcc3d7ec481b903e5a7db332d44c6ae530b687d264dbb77051ec930ddcb5eb56c0714a9339ca9fe3243fa8d401723c84cc
+        9b490468408d1fe273ee52155fc79675168501b36befba9ccf1b71bf84009e1efd09ac7c4221e4ae2ebf6b8732779c06fb1060e62846c38e6f55189a2babf366
+        34fba9dc1750d22eaa3d82f931b5493863bc53a43479224b048c56eb25ae43d95d38eb17a28d5d06d44359ff13cc258bb27dd9b71277fe07b8f282cb604ddb0a
+        c35d8095b5f063990ebe68ce0a7adba3f12994fa0de2d364f9a2db3763f5c67e936dbf53ccfa3b9f7e1daa994ee342d635531e9b8a64329ddc4938b3e7771d8a
+        d521e9307109c4794bdd2793b0eb230ece7f41ca5b8aa92dc4410fb7778f0b4ba827de05752cba68e0f1c9096fb95ea6eb6cc1f64eb0cc5a146a23900ebea140
+        b0521146cda53887f71ba2513f6e5c8a4fe51d72bf3b13836dee97501ce32fd515f3984787e90e944b2a8a3aed82189508852b3e01ee2081eba9d3fb572ff56b
+        9776bc8cfe5725d5b05ee58602ff9cc2ac6705dc9651f6b258237eceab5ebc7157b63463afc75719c07760b020c62ff848cadea775d43995be73049e457fe107
+        2bf2e0611a9ce605437430c6b6d62e1239f7b630a620d608e5bd3403ff9d3def8bcd7bfc20da6fa7f800d89e53df6779b515559167bb0c5241296289b81960c7
+        853902ab3f7d69bc9410f067197e4be1947a4686ea65789c408dda6647841223a202430f9f2e3e84cd3546f48f0a3fd3a060f323e586a3e1f5c5db35efcfa94b
+        d3a06ed9c82df54ccda6da3c9059aa7022d15c18c44b2bcc1672a4eb28c2d868e953c4e3904feb1b9666b91171c0ac248337be10452e5c177bae0f4e7524930e
+        5ab9215091b513892179529e26f6cb04f1bda30cfd91acf1604eb50e7b964db23175ac657fbdd459ad26e48332eb59fe02d89977acf9d0926a1f8ea2e4683dfb
+        e83083f30b73dd5a34fcc107e6b84165885037db6d3c0083c120f7395bcc08fa89de1829f7127209fd7c50d2a516458c6f4eedca6505b83748cdff5801c0b078
+        1245e0609e3ea9ec65b116708233a417e3299a7db8cf54e43294d288dfa9711d3d9ad05b3ab4479ec53c931f5fc99ae3b32c1b3c8450ea9ddf2bb98333d71e8b
+        66adcb1cbd2acf0098428bd0604d95c575b3ec1d61269f74b10a6c44142ced61bd4b0ba792ee862fe16a06f2b278391262c590dca72613795d087042f09850c7
+        a0049270fe884a7ec5e82fdf20fad809583f8e06f646dc12fb5ea3e6b8529fc978f282da6b21cc5f18b8d64a8927f7d0a17a0a5bfd71c58bf5aec918a6612af8
+        3bd54e3258e3176b2553a0ba0fad7c2df4ce68acc5809238ca4c25c48036900624b23254c105e54da9749933e168045240f0bb3097b23fd91e4c92e67a0adf72
+        1980e8b30c9cd5b6f00a785b924469b79d114bdf2e57bd1c798cee0272fcd946e86716fd429f7c8f28f9115ac1a5b685df1f6a49e700562da36737d1b74988be
+        5cf524c2753c8e5fab3ef8ca35ea8822e538857217a1f169add93e9a641a58a587cd94ad7311f2bc3ecf80ea4319732d94acd28119cc6dbfed86125924ef34aa
+        9b428b63a4f91f30db871a6dd70450c85ebfa8fed04206e5295910a9d1b52ac00d3ae0265bd432675501b0238fd8fcc8580c39f3a08ee27c0cb4fa9e6e90d906
+        6bde11d14903ca7c4d9ec027a99afb137994022763b7984f85bcf6324b84f077639f4d7fecb41ec898df6ea261370848eb78bd62512235475e29dd41c61b54cb
+        b67a30aeea56baed6807e4477e61b240d23154e78e7b35d615cc748fe1093fdb1efac6038e49a582ff164af0c57e9a67a4298b0fc5affca5d0957602ad7ff826
+        4ff0981c8572289315b1588ef42f1cdf6af0ae47c40df86da2416021c46998ae562fb86c37db0d5f398cb62c5315bbe21cd4f742e07207831bc24ee93062a13b
+        910dc66637e0a240fbcc37d51174c289a10b81d81d58ac24edb5039dff5013d18d7be4149bf476bf22da7806d2e9873db34f95692d9ad654ef37698cd1ba09e6
+        d65a44ffb413c45d826f20a3b6ed455726bb3b669be2893a5180e62e78b938ee0747a864ce2853e8aa419ff56aa9265e7402ca8017ba3e64b50ca8fd16478774
+        ae2aa1d38d5208d92c99e9506600cf98f714cbf32e73becf0f93d546a5dd856fc321f73d80b28f056bcb5c3294480dfdde34ace85af78a20e6967d2658dfc31e
+        f67f006f247be8ae46bd0c8a3c80ab326e7c5ba6084a19fb5d6cc60b5b1b2860a292d85919c7334bfa14861dc37ccd99bf8a224aa005cc752fd744b3709a3565
+        b93de2be4bf092631977f4dbc320e34ed5b44391da83b39c28ab36f78db1f3cf4d31b900eea172d598bae551b2f13a6d5310f17939dca74cc05cf403cef00f4e
+        96895e11aa2fc83ad3a656309661ff188d04e921c355e73e7aec1f4e74c03d15e876688a44e05f107f2a3ed10161192ba4d6b75ec42969118f1a9f3a8528a6ea
+        1931cdfa9a6c0587fc266db40676a02cbe6838f971316501dbbd87a0e2039681ad0cfe9b2cbe22aff167a27490abddec8041681b9686ffe1b07be866bf5477c7
+        6ada792142dc58ba9b104bceef44c856dd80ad9b0dd3a89349145fd42f6956de46c81ed25484ea3a560adbfe238449bb950cf8afe709425733c94a0bdc924105
+    """
+}
+
+pub fn blue_noise_table() -> Vec<u8> {
+    let hexs = blue_noise_hex()
+    let out = Vec.with_capacity<u8>(4096)
+    let have = false
+    let hi: u8 = 0
+    for i in 0..hexs.len() {
+        let c = hexs.byte(i)
+        let is_hex = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+        if is_hex {
+            let v = hex_digit(c)
+            if !have {
+                hi = v
+                have = true
+            } else {
+                out.push((hi << 4) | v)
+                have = false
+            }
+        }
+    }
+    out
+}
+
+pub fn blue_rank(blue: [u8], x: u32, y: u32) -> u8 {
+    let i = (y & 63).to_u64() * 64 + (x & 63).to_u64()
+    blue[i]
+}
+
+pub fn color_error(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> u64 {
+    let dr = if r1 >= r2 { (r1 - r2).to_u64() } else { (r2 - r1).to_u64() }
+    let dg = if g1 >= g2 { (g1 - g2).to_u64() } else { (g2 - g1).to_u64() }
+    let db = if b1 >= b2 { (b1 - b2).to_u64() } else { (b2 - b1).to_u64() }
+    let rmean = (r1.to_u64() + r2.to_u64()) / 2
+    let wr = 2 + rmean / 256
+    let wb = 2 + (255 - rmean) / 256
+    wr * dr * dr + 4 * dg * dg + wb * db * db
+}
+
 // ---------------------------------------------------------------- protocol
 
 @derive(Copy)
@@ -187,13 +323,30 @@ pub fn summarize(p: Plan) -> PlanSummary {
     }
 }
 
+pub fn plan_frame0_count(p: Plan) -> u64 {
+    if p.data.len() < 16 {
+        return 1
+    }
+    let flags = p.data[5]
+    if (flags & 2) == 0 {
+        return 1
+    }
+    let n = p.data[6].to_u64() | (p.data[7].to_u64() << 8)
+    if n == 0 || n > p.frames.len() {
+        1
+    } else {
+        n
+    }
+}
+
 pub struct PlanWriter {
     pub body: std.bytes.Bytes
     pub frames: u32
+    pub frame0_frames: u32
 }
 
 pub fn PlanWriter.new() -> PlanWriter {
-    PlanWriter { body: std.bytes.Bytes.with_capacity(4096), frames: 0 }
+    PlanWriter { body: std.bytes.Bytes.with_capacity(4096), frames: 0, frame0_frames: 0 }
 }
 
 pub fn PlanWriter.add_frame(mut w: PlanWriter, delay_ms: u32, entries: std.bytes.Bytes) {
@@ -204,15 +357,18 @@ pub fn PlanWriter.add_frame(mut w: PlanWriter, delay_ms: u32, entries: std.bytes
 }
 
 pub fn PlanWriter.finish(w: PlanWriter, loop_play: bool) -> Vec<u8> {
+    let prog = w.frame0_frames > 1
+    let flags = (if loop_play { 1 } else { 0 }) | (if prog { 2 } else { 0 })
+    let prog_n = if prog { w.frame0_frames } else { 0 }
     let out = std.bytes.Bytes.with_capacity(w.body.len() + 16)
     out.push_byte(80)
     out.push_byte(88)
     out.push_byte(80)
     out.push_byte(76)
     out.push_byte(1)
-    out.push_byte(if loop_play { 1 } else { 0 })
-    out.push_byte(0)
-    out.push_byte(0)
+    out.push_byte(flags)
+    out.push_byte((prog_n & 0xff).to_u8())
+    out.push_byte(((prog_n >> 8) & 0xff).to_u8())
     out.push_u32_le(w.frames)
     out.push_u32_le(0)
     out.push_bytes(w.body.view_of())
@@ -284,21 +440,63 @@ pub fn Pacer.take(mut p: Pacer, want: u64) -> u64 needs { std.sys.Clock } {
     if p.rate <= 0.0 {
         return want
     }
+    let wf = want.to_f64()
+    let target_f = if p.burst < wf { p.burst } else { wf }
+    let target = if target_f < 1.0 { 1.0 } else { target_f }
     loop {
         let now = std.sys.Clock.now()
         p.refill(now)
-        if p.tokens >= 1.0 {
+        if p.tokens >= target {
             let avail = p.tokens.to_u64()
             let n = if avail < want { avail } else { want }
             p.tokens -= n.to_f64()
             return n
         }
-        let need = (1.0 - p.tokens) / p.rate * 1_000_000_000.0
+        let need = (target - p.tokens) / p.rate * 1_000_000_000.0
         std.sys.Clock.sleep(std.time.nanos(need.to_u64() + 1000))
     }
 }
 
+pub fn safe_rate(rate: u64) -> u64 {
+    if rate == 0 {
+        0
+    } else if rate > SAFE_RATE {
+        SAFE_RATE
+    } else {
+        rate
+    }
+}
+
+pub fn slot_burst(rate: u64) -> u64 {
+    if rate == 0 {
+        BURST
+    } else {
+        let b = rate / 100
+        if b < 1 { 1 } else { b }
+    }
+}
+
+pub fn slot_budget_for(rate: u64) -> u64 {
+    let r = safe_rate(rate)
+    if r == 0 {
+        SLOT_BUDGET
+    } else {
+        let b = r * SLOT_MS / 1000
+        if b < 1 { 1 } else { b }
+    }
+}
+
 // ------------------------------------------------------------ plan builder
+
+fn clamp_slot_delay(delay_ms: u32) -> u32 {
+    if delay_ms == 0 {
+        0
+    } else if delay_ms < SLOT_MS.to_u32() {
+        SLOT_MS.to_u32()
+    } else {
+        delay_ms
+    }
+}
 
 pub struct PlanBuilder {
     pub x: u32
@@ -309,8 +507,11 @@ pub struct PlanBuilder {
     pub has_frame: bool
     pub w: u32
     pub h: u32
-    pub prev_rgb: Vec<u8>
-    pub prev_mask: Vec<u8>
+    pub sent_rgb: Vec<u8>
+    pub sent_mask: Vec<u8>
+    pub pending_age: Vec<u32>
+    pub frame_seq: u64
+    pub blue: Vec<u8>
 }
 
 pub fn PlanBuilder.new(x: u32, y: u32, loop_play: bool, budget: u64) -> PlanBuilder {
@@ -323,8 +524,11 @@ pub fn PlanBuilder.new(x: u32, y: u32, loop_play: bool, budget: u64) -> PlanBuil
         has_frame: false,
         w: 0,
         h: 0,
-        prev_rgb: Vec.new<u8>(),
-        prev_mask: Vec.new<u8>(),
+        sent_rgb: Vec.new<u8>(),
+        sent_mask: Vec.new<u8>(),
+        pending_age: Vec.new<u32>(),
+        frame_seq: 0,
+        blue: blue_noise_table(),
     }
 }
 
@@ -356,81 +560,183 @@ pub fn PlanBuilder.add_frame(
     if b.x + w > WIDTH || b.y + h > HEIGHT {
         fail BuildError { code: 2 }
     }
-    let entries = std.bytes.Bytes.with_capacity(2048)
     let wu = w.to_u64()
+    let qdelay = clamp_slot_delay(delay_ms)
     if !b.has_frame {
+        let all = Vec.with_capacity<u64>(n)
+        for i in 0..n {
+            if mask[i] != 0 {
+                all.push(i)
+            }
+        }
+        if all.len() > SLOT_BUDGET {
+            let ranked = Vec.with_capacity<u64>(all.len())
+            for k in 0..all.len() {
+                let i = all[k]
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                let r = blue_rank(b.blue.view_of(), x, y).to_u64()
+                ranked.push((r << 22) | i)
+            }
+            ranked.sort()
+            let parts = (ranked.len() + SLOT_BUDGET - 1) / SLOT_BUDGET
+            let last_delay = if qdelay == 0 { SLOT_MS.to_u32() } else { qdelay }
+            let k: u64 = 0
+            while k < parts {
+                let start = k * SLOT_BUDGET
+                let end = if start + SLOT_BUDGET < ranked.len() { start + SLOT_BUDGET } else { ranked.len() }
+                let entries = std.bytes.Bytes.with_capacity((end - start) * 8)
+                for j in start..end {
+                    let i = ranked[j] & 0x3f_ffff
+                    let o = i * 3
+                    let x = b.x + (i % wu).to_u32()
+                    let y = b.y + (i / wu).to_u32()
+                    push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+                }
+                let d = if k + 1 == parts { last_delay } else { SLOT_MS.to_u32() }
+                b.writer.add_frame(d, entries)
+                k += 1
+            }
+            b.writer.frame0_frames = parts.to_u32()
+        } else {
+            let entries = std.bytes.Bytes.with_capacity(all.len() * 8)
+            for k in 0..all.len() {
+                let i = all[k]
+                let o = i * 3
+                let x = b.x + (i % wu).to_u32()
+                let y = b.y + (i / wu).to_u32()
+                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+            }
+            b.writer.add_frame(qdelay, entries)
+            b.writer.frame0_frames = 1
+        }
         b.has_frame = true
         b.w = w
         b.h = h
-        for i in 0..n {
-            if mask[i] != 0 {
-                let o = i * 3
-                let x = b.x + (i % wu).to_u32()
-                let y = b.y + (i / wu).to_u32()
-                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+        b.sent_rgb = rgb.clone()
+        b.sent_mask = mask.clone()
+        b.pending_age = Vec.with_capacity<u32>(n)
+        for _i in 0..n {
+            b.pending_age.push(0)
+        }
+        return
+    }
+    if w != b.w || h != b.h {
+        fail BuildError { code: 1 }
+    }
+    let delay64 = if delay_ms == 0 { SLOT_MS } else { delay_ms.to_u64() }
+    let slot_delay = if delay64 < SLOT_MS { SLOT_MS } else { delay64 }
+    let cap = SAFE_RATE * slot_delay / 1000
+    if cap == 0 {
+        cap = 1
+    }
+    if b.budget > 0 && b.budget < cap {
+        cap = b.budget
+    }
+    b.frame_seq += 1
+    let cand = Vec.with_capacity<u64>(256)
+    for i in 0..n {
+        if mask[i] != 0 {
+            let o = i * 3
+            let seen = b.sent_mask[i] != 0
+            let changed = if seen {
+                rgb[o] != b.sent_rgb[o]
+                    || rgb[o + 1] != b.sent_rgb[o + 1]
+                    || rgb[o + 2] != b.sent_rgb[o + 2]
+            } else {
+                true
             }
-        }
-    } else {
-        if w != b.w || h != b.h {
-            fail BuildError { code: 1 }
-        }
-        if b.budget == 0 {
-            for i in 0..n {
-                if mask[i] != 0 {
-                    let o = i * 3
-                    let changed = if b.prev_mask[i] != 0 {
-                        rgb[o] != b.prev_rgb[o]
-                            || rgb[o + 1] != b.prev_rgb[o + 1]
-                            || rgb[o + 2] != b.prev_rgb[o + 2]
-                    } else {
-                        true
-                    }
-                    if changed {
-                        let x = b.x + (i % wu).to_u32()
-                        let y = b.y + (i / wu).to_u32()
-                        push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
-                    }
-                }
+            if changed {
+                cand.push(i)
+            } else {
+                b.pending_age[i] = 0
             }
         } else {
-            let keys = Vec.with_capacity<u64>(1024)
-            for i in 0..n {
-                if mask[i] != 0 {
-                    let o = i * 3
-                    let prev_seen = b.prev_mask[i] != 0
-                    let changed = if prev_seen {
-                        rgb[o] != b.prev_rgb[o]
-                            || rgb[o + 1] != b.prev_rgb[o + 1]
-                            || rgb[o + 2] != b.prev_rgb[o + 2]
-                    } else {
-                        true
-                    }
-                    if changed {
-                        let score: u32 = if prev_seen {
-                            let a = luma8(rgb[o], rgb[o + 1], rgb[o + 2])
-                            let c = luma8(b.prev_rgb[o], b.prev_rgb[o + 1], b.prev_rgb[o + 2])
-                            if a >= c { a - c } else { c - a }
-                        } else {
-                            255
-                        }
-                        keys.push((score.to_u64() << 32) | i)
-                    }
-                }
-            }
-            keys.sort()
-            let start: u64 = if keys.len() > b.budget { keys.len() - b.budget } else { 0 }
-            for k in start..keys.len() {
-                let i = keys[k] & 0xffff_ffff
-                let o = i * 3
-                let x = b.x + (i % wu).to_u32()
-                let y = b.y + (i / wu).to_u32()
-                push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
-            }
+            b.pending_age[i] = 0
         }
     }
-    b.writer.add_frame(delay_ms, entries)
-    b.prev_rgb = rgb
-    b.prev_mask = mask
+    let dn = cand.len()
+    if dn == 0 {
+        let entries = std.bytes.Bytes.with_capacity(0)
+        b.writer.add_frame(qdelay, entries)
+        return
+    }
+    let errs = Vec.with_capacity<u64>(dn)
+    let ages = Vec.with_capacity<u32>(dn)
+    for k in 0..dn {
+        let i = cand[k]
+        let o = i * 3
+        let seen = b.sent_mask[i] != 0
+        let err = if seen {
+            let e0 = color_error(b.sent_rgb[o], b.sent_rgb[o + 1], b.sent_rgb[o + 2], rgb[o], rgb[o + 1], rgb[o + 2])
+            if e0 == 0 { 1 } else { e0 }
+        } else {
+            16_777_215
+        }
+        errs.push(err)
+        let a0 = b.pending_age[i]
+        let a = if a0 < 1024 { a0 + 1 } else { 1024 }
+        b.pending_age[i] = a
+        ages.push(a)
+    }
+    let p_slices = (dn + cap - 1) / cap
+    let due = Vec.with_capacity<u64>(dn)
+    let normal = Vec.with_capacity<u64>(dn)
+    let rot = (b.frame_seq % 256).to_u32()
+    for k in 0..dn {
+        let i = cand[k]
+        let x = b.x + (i % wu).to_u32()
+        let y = b.y + (i / wu).to_u32()
+        let br = blue_rank(b.blue.view_of(), x, y).to_u32()
+        let tie = 255 - ((br + rot) & 255)
+        let age = ages[k]
+        let af = if age > 64 { 64 } else { age }
+        let base = errs[k] * (4 + af.to_u64()) * 256 + tie.to_u64()
+        let key = (base << 22) | (i & 0x3f_ffff)
+        if age.to_u64() >= p_slices {
+            due.push(key)
+        } else {
+            normal.push(key)
+        }
+    }
+    due.sort()
+    normal.sort()
+    let selected = Vec.with_capacity<u64>(cap)
+    let di = due.len()
+    while selected.len() < cap && di > 0 {
+        di -= 1
+        selected.push(due[di] & 0x3f_ffff)
+    }
+    let ni = normal.len()
+    while selected.len() < cap && ni > 0 {
+        ni -= 1
+        selected.push(normal[ni] & 0x3f_ffff)
+    }
+    let emit = Vec.with_capacity<u64>(selected.len())
+    for k in 0..selected.len() {
+        let i = selected[k]
+        let o = i * 3
+        b.sent_rgb[o] = rgb[o]
+        b.sent_rgb[o + 1] = rgb[o + 1]
+        b.sent_rgb[o + 2] = rgb[o + 2]
+        b.sent_mask[i] = 1
+        b.pending_age[i] = 0
+        let x = b.x + (i % wu).to_u32()
+        let y = b.y + (i / wu).to_u32()
+        let br = blue_rank(b.blue.view_of(), x, y).to_u32()
+        let tie = (br + rot) & 255
+        emit.push((tie.to_u64() << 22) | i)
+    }
+    emit.sort()
+    let entries = std.bytes.Bytes.with_capacity(emit.len() * 8)
+    for k in 0..emit.len() {
+        let i = emit[k] & 0x3f_ffff
+        let o = i * 3
+        let x = b.x + (i % wu).to_u32()
+        let y = b.y + (i / wu).to_u32()
+        push_entry(mut entries, x.to_u16(), y.to_u16(), rgb[o], rgb[o + 1], rgb[o + 2])
+    }
+    b.writer.add_frame(qdelay, entries)
 }
 
 pub fn PlanBuilder.finish(b: PlanBuilder) -> Vec<u8> fails { BuildError } {
@@ -453,6 +759,10 @@ pub struct PlanOptions {
     pub threshold: u8
     pub budget: u64
     pub loop_mode: u8
+    pub dither: u8
+    pub bg_r: u8
+    pub bg_g: u8
+    pub bg_b: u8
 }
 
 pub fn PlanOptions.default() -> PlanOptions {
@@ -466,6 +776,10 @@ pub fn PlanOptions.default() -> PlanOptions {
         threshold: 128,
         budget: 0,
         loop_mode: 0,
+        dither: DITHER_BLUE,
+        bg_r: BG_R,
+        bg_g: BG_G,
+        bg_b: BG_B,
     }
 }
 
@@ -496,16 +810,168 @@ fn resolve_size(sw: u32, sh: u32, width: u32, height: u32) -> (u32, u32) {
     (width, height)
 }
 
-fn style_pixel(r: u8, g: u8, b: u8, opts: PlanOptions) -> (u8, u8, u8) {
-    if opts.mono {
-        let lum = (r.to_u32() * 299 + g.to_u32() * 587 + b.to_u32() * 114) / 1000
-        if lum >= opts.threshold.to_u32() {
-            (255, 255, 255)
-        } else {
-            (0, 0, 0)
-        }
+pub fn parse_dither_name(name: str) -> u8 {
+    if name == "off" || name == "hard" || name == "none" {
+        DITHER_OFF
+    } else if name == "bayer" {
+        DITHER_BAYER
+    } else if name == "fs" || name == "floyd" || name == "floyd-steinberg" {
+        DITHER_FS
+    } else if name == "atkinson" {
+        DITHER_ATKINSON
     } else {
-        (r, g, b)
+        DITHER_BLUE
+    }
+}
+
+pub fn parse_hex_color(s: str) -> Option<(u8, u8, u8)> {
+    if s.len() != 6 {
+        return Option.None
+    }
+    for i in 0..6 {
+        let c = s.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+        if !ok {
+            return Option.None
+        }
+    }
+    Option.Some((hex_pair(s, 0), hex_pair(s, 2), hex_pair(s, 4)))
+}
+
+fn add_gray_err(mut gray: Vec<f64>, mask: [u8], w: u64, h: u64, nx: u64, ny: u64, e: f64) {
+    if ny < h && nx < w {
+        let i = ny * w + nx
+        if mask[i] != 0 {
+            gray[i] += e
+        }
+    }
+}
+
+fn apply_style(mut rgb: Vec<u8>, mask: [u8], w: u32, h: u32, opts: PlanOptions) {
+    if !opts.mono {
+        return
+    }
+    let n = w.to_u64() * h.to_u64()
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let thresh = opts.threshold.to_u32()
+    if opts.dither == DITHER_FS || opts.dither == DITHER_ATKINSON {
+        let gray = Vec.with_capacity<f64>(n)
+        for i in 0..n {
+            let o = i * 3
+            let l = luma8(rgb[o], rgb[o + 1], rgb[o + 2]).to_f64()
+            gray.push(l)
+        }
+        let th = opts.threshold.to_f64()
+        for y in 0..hu {
+            let rev = (y & 1) != 0
+            for k in 0..wu {
+                let x = if rev { wu - 1 - k } else { k }
+                let idx = y * wu + x
+                if mask[idx] != 0 {
+                    let g = gray[idx]
+                    let out = if g >= th { 255.0 } else { 0.0 }
+                    let o = idx * 3
+                    let v = out.to_u8()
+                    rgb[o] = v
+                    rgb[o + 1] = v
+                    rgb[o + 2] = v
+                    let err = g - out
+                    if opts.dither == DITHER_FS {
+                        if rev {
+                            if x > 0 {
+                                add_gray_err(mut gray, mask, wu, hu, x - 1, y, err * 7.0 / 16.0)
+                            }
+                            if y + 1 < hu {
+                                if x + 1 < wu {
+                                    add_gray_err(mut gray, mask, wu, hu, x + 1, y + 1, err * 3.0 / 16.0)
+                                }
+                                add_gray_err(mut gray, mask, wu, hu, x, y + 1, err * 5.0 / 16.0)
+                                if x > 0 {
+                                    add_gray_err(mut gray, mask, wu, hu, x - 1, y + 1, err / 16.0)
+                                }
+                            }
+                        } else {
+                            if x + 1 < wu {
+                                add_gray_err(mut gray, mask, wu, hu, x + 1, y, err * 7.0 / 16.0)
+                            }
+                            if y + 1 < hu {
+                                if x > 0 {
+                                    add_gray_err(mut gray, mask, wu, hu, x - 1, y + 1, err * 3.0 / 16.0)
+                                }
+                                add_gray_err(mut gray, mask, wu, hu, x, y + 1, err * 5.0 / 16.0)
+                                if x + 1 < wu {
+                                    add_gray_err(mut gray, mask, wu, hu, x + 1, y + 1, err / 16.0)
+                                }
+                            }
+                        }
+                    } else {
+                        let e8 = err / 8.0
+                        if rev {
+                            if x > 0 {
+                                add_gray_err(mut gray, mask, wu, hu, x - 1, y, e8)
+                            }
+                            if x > 1 {
+                                add_gray_err(mut gray, mask, wu, hu, x - 2, y, e8)
+                            }
+                            if y + 1 < hu {
+                                if x + 1 < wu {
+                                    add_gray_err(mut gray, mask, wu, hu, x + 1, y + 1, e8)
+                                }
+                                add_gray_err(mut gray, mask, wu, hu, x, y + 1, e8)
+                                if x > 0 {
+                                    add_gray_err(mut gray, mask, wu, hu, x - 1, y + 1, e8)
+                                }
+                            }
+                        } else {
+                            if x + 1 < wu {
+                                add_gray_err(mut gray, mask, wu, hu, x + 1, y, e8)
+                            }
+                            if x + 2 < wu {
+                                add_gray_err(mut gray, mask, wu, hu, x + 2, y, e8)
+                            }
+                            if y + 1 < hu {
+                                if x > 0 {
+                                    add_gray_err(mut gray, mask, wu, hu, x - 1, y + 1, e8)
+                                }
+                                add_gray_err(mut gray, mask, wu, hu, x, y + 1, e8)
+                                if x + 1 < wu {
+                                    add_gray_err(mut gray, mask, wu, hu, x + 1, y + 1, e8)
+                                }
+                            }
+                        }
+                        if y + 2 < hu {
+                            add_gray_err(mut gray, mask, wu, hu, x, y + 2, e8)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let blue = if opts.dither == DITHER_BLUE { blue_noise_table() } else { Vec.new<u8>() }
+    let bayer = BAYER8
+    for y in 0..hu {
+        for x in 0..wu {
+            let idx = y * wu + x
+            if mask[idx] != 0 {
+                let o = idx * 3
+                let lum = luma8(rgb[o], rgb[o + 1], rgb[o + 2])
+                let on = if opts.dither == DITHER_OFF {
+                    lum >= thresh
+                } else if opts.dither == DITHER_BAYER {
+                    let noise = bayer[((y & 7) * 8 + (x & 7))].to_u32()
+                    lum + noise >= thresh + 128
+                } else {
+                    let noise = blue[((y & 63) * 64 + (x & 63))].to_u32()
+                    lum + noise >= thresh + 128
+                }
+                let v: u8 = if on { 255 } else { 0 }
+                rgb[o] = v
+                rgb[o + 1] = v
+                rgb[o + 2] = v
+            }
+        }
     }
 }
 
@@ -522,13 +988,12 @@ fn convert_rgba(src: view image.Image, composite: bool, opts: PlanOptions) -> (V
         let a8 = px[o + 3]
         if composite {
             let a = a8.to_u32()
-            let rr = (r8.to_u32() * a + BG_R.to_u32() * (255 - a) + 127) / 255
-            let gg = (g8.to_u32() * a + BG_G.to_u32() * (255 - a) + 127) / 255
-            let bb = (b8.to_u32() * a + BG_B.to_u32() * (255 - a) + 127) / 255
-            let (sr, sg, sb) = style_pixel(rr.to_u8(), gg.to_u8(), bb.to_u8(), opts)
-            rgb.push(sr)
-            rgb.push(sg)
-            rgb.push(sb)
+            let rr = (r8.to_u32() * a + opts.bg_r.to_u32() * (255 - a) + 127) / 255
+            let gg = (g8.to_u32() * a + opts.bg_g.to_u32() * (255 - a) + 127) / 255
+            let bb = (b8.to_u32() * a + opts.bg_b.to_u32() * (255 - a) + 127) / 255
+            rgb.push(rr.to_u8())
+            rgb.push(gg.to_u8())
+            rgb.push(bb.to_u8())
             mask.push(1)
         } else if a8 == 0 {
             mask.push(0)
@@ -537,22 +1002,21 @@ fn convert_rgba(src: view image.Image, composite: bool, opts: PlanOptions) -> (V
             rgb.push(0)
         } else if a8 == 255 {
             mask.push(1)
-            let (sr, sg, sb) = style_pixel(r8, g8, b8, opts)
-            rgb.push(sr)
-            rgb.push(sg)
-            rgb.push(sb)
+            rgb.push(r8)
+            rgb.push(g8)
+            rgb.push(b8)
         } else {
             mask.push(1)
             let a = a8.to_u32()
-            let rr = (r8.to_u32() * a + BG_R.to_u32() * (255 - a) + 127) / 255
-            let gg = (g8.to_u32() * a + BG_G.to_u32() * (255 - a) + 127) / 255
-            let bb = (b8.to_u32() * a + BG_B.to_u32() * (255 - a) + 127) / 255
-            let (sr, sg, sb) = style_pixel(rr.to_u8(), gg.to_u8(), bb.to_u8(), opts)
-            rgb.push(sr)
-            rgb.push(sg)
-            rgb.push(sb)
+            let rr = (r8.to_u32() * a + opts.bg_r.to_u32() * (255 - a) + 127) / 255
+            let gg = (g8.to_u32() * a + opts.bg_g.to_u32() * (255 - a) + 127) / 255
+            let bb = (b8.to_u32() * a + opts.bg_b.to_u32() * (255 - a) + 127) / 255
+            rgb.push(rr.to_u8())
+            rgb.push(gg.to_u8())
+            rgb.push(bb.to_u8())
         }
     }
+    apply_style(mut rgb, mask.view_of(), src.w, src.h, opts)
     (rgb, mask)
 }
 
@@ -562,12 +1026,12 @@ fn process_rgb(raw: [u8], w: u32, h: u32, opts: PlanOptions) -> (Vec<u8>, Vec<u8
     let mask = Vec.with_capacity<u8>(n)
     for i in 0..n {
         let o = i * 3
-        let (sr, sg, sb) = style_pixel(raw[o], raw[o + 1], raw[o + 2], opts)
-        rgb.push(sr)
-        rgb.push(sg)
-        rgb.push(sb)
+        rgb.push(raw[o])
+        rgb.push(raw[o + 1])
+        rgb.push(raw[o + 2])
         mask.push(1)
     }
+    apply_style(mut rgb, mask.view_of(), w, h, opts)
     (rgb, mask)
 }
 
@@ -783,6 +1247,10 @@ pub struct CanvasState {
     pub maint_name: str,
     pub maint_pixels: Vec<PxPixel>,
     pub maint_cursor: u64,
+    pub maint_age: Vec<u32>,
+    pub maint_rot: u64,
+    pub maint_tick_ns: u64,
+    pub blue: Vec<u8>,
 }
 
 pub fn CanvasState.new() -> CanvasState {
@@ -798,6 +1266,10 @@ pub fn CanvasState.new() -> CanvasState {
         maint_name: "",
         maint_pixels: Vec.new<PxPixel>(),
         maint_cursor: 0,
+        maint_age: Vec.new<u32>(),
+        maint_rot: 0,
+        maint_tick_ns: 0,
+        blue: blue_noise_table(),
     }
 }
 
@@ -966,8 +1438,9 @@ fn Player.begin(mut p: Player, move task: QueuedTask, now_ns: u64) {
     p.active = true
     p.task_name = task.name
     p.plan = task.plan
-    p.rate = task.rate
-    p.pacer = Pacer.new(task.rate, BURST, now_ns)
+    let eff = safe_rate(task.rate)
+    p.rate = eff
+    p.pacer = Pacer.new(eff, slot_burst(eff), now_ns)
     p.due_ns = now_ns
     p.frame_index = 0
     p.next_pixel = 0
@@ -1057,27 +1530,92 @@ fn repair_maintenance(mut cv: CanvasState) {
         return
     }
     ensure_canvas(mut cv)
-    for _i in 0..256 {
-        let idx = cv.maint_cursor % n
-        let px = cv.maint_pixels[idx]
-        let o = (px.y.to_u64() * WIDTH.to_u64() + px.x.to_u64()) * 3
-        if cv.pixels[o] != px.r || cv.pixels[o + 1] != px.g || cv.pixels[o + 2] != px.b {
-            apply_pixel(mut cv, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
+    if cv.maint_age.len() != n {
+        cv.maint_age = Vec.with_capacity<u32>(n)
+        for _i in 0..n {
+            cv.maint_age.push(0)
         }
-        cv.maint_cursor = (idx + 1) % n
     }
+    let cands = Vec.with_capacity<u64>(n)
+    let errs = Vec.with_capacity<u64>(n)
+    let ages = Vec.with_capacity<u32>(n)
+    for i in 0..n {
+        let px = cv.maint_pixels[i]
+        let o = (px.y.to_u64() * WIDTH.to_u64() + px.x.to_u64()) * 3
+        let wrong = cv.pixels[o] != px.r || cv.pixels[o + 1] != px.g || cv.pixels[o + 2] != px.b
+        if wrong {
+            let a0 = cv.maint_age[i]
+            let a = if a0 < 1024 { a0 + 1 } else { 1024 }
+            cv.maint_age[i] = a
+            let e0 = color_error(px.r, px.g, px.b, cv.pixels[o], cv.pixels[o + 1], cv.pixels[o + 2])
+            cands.push(i)
+            errs.push(if e0 == 0 { 1 } else { e0 })
+            ages.push(a)
+        } else {
+            cv.maint_age[i] = 0
+        }
+    }
+    let dn = cands.len()
+    if dn == 0 {
+        return
+    }
+    let limit = SLOT_BUDGET
+    let p_slices = (dn + limit - 1) / limit
+    let due = Vec.with_capacity<u64>(dn)
+    let normal = Vec.with_capacity<u64>(dn)
+    let rot = cv.maint_rot % 256
+    for k in 0..dn {
+        let i = cands[k]
+        let px = cv.maint_pixels[i]
+        let rank = blue_rank(cv.blue.view_of(), px.x.to_u32(), px.y.to_u32()).to_u64()
+        let tie = 255 - ((rank + rot) % 256)
+        let age = ages[k]
+        let af = if age > 64 { 64 } else { age }
+        let base = errs[k] * (4 + af.to_u64()) * 256 + tie
+        let key = (base << 22) | (i & 0x3f_ffff)
+        if age.to_u64() >= p_slices {
+            due.push(key)
+        } else {
+            normal.push(key)
+        }
+    }
+    due.sort()
+    normal.sort()
+    let take = if dn > limit { limit } else { dn }
+    let repaired = Vec.with_capacity<u64>(take)
+    let di = due.len()
+    while repaired.len() < take && di > 0 {
+        di -= 1
+        repaired.push(due[di] & 0x3f_ffff)
+    }
+    let ni = normal.len()
+    while repaired.len() < take && ni > 0 {
+        ni -= 1
+        repaired.push(normal[ni] & 0x3f_ffff)
+    }
+    for k in 0..repaired.len() {
+        let i = repaired[k]
+        let px = cv.maint_pixels[i]
+        apply_pixel(mut cv, px.x.to_u32(), px.y.to_u32(), px.r, px.g, px.b)
+        cv.maint_age[i] = 0
+    }
+    cv.maint_rot += 1
 }
 
 fn match_plan(plan: Plan, mut cv: CanvasState) -> (u64, u64) {
     ensure_canvas(mut cv)
-    let f = plan.frame(0)
-    let total = f.count
+    let f0n = plan_frame0_count(plan)
+    let total: u64 = 0
     let matched: u64 = 0
-    for i in 0..total {
-        let px = pixel_of(plan.data.view_of(), f, i)
-        let o = (px.y.to_u64() * WIDTH.to_u64() + px.x.to_u64()) * 3
-        if cv.pixels[o] == px.r && cv.pixels[o + 1] == px.g && cv.pixels[o + 2] == px.b {
-            matched += 1
+    for fi in 0..f0n {
+        let f = plan.frame(fi)
+        for i in 0..f.count {
+            let px = pixel_of(plan.data.view_of(), f, i)
+            let o = (px.y.to_u64() * WIDTH.to_u64() + px.x.to_u64()) * 3
+            total += 1
+            if cv.pixels[o] == px.r && cv.pixels[o + 1] == px.g && cv.pixels[o + 2] == px.b {
+                matched += 1
+            }
         }
     }
     (total, matched)
@@ -1327,38 +1865,52 @@ fn plan_name_from_upload(name: str) -> str {
 }
 
 fn frame0_pixels(plan: Plan) -> Vec<PxPixel> {
-    let f = plan.frame(0)
-    let pixels = Vec.with_capacity<PxPixel>(f.count)
-    for i in 0..f.count {
-        pixels.push(pixel_of(plan.data.view_of(), f, i))
+    let f0n = plan_frame0_count(plan)
+    let total: u64 = 0
+    for fi in 0..f0n {
+        total += plan.frame(fi).count
+    }
+    let pixels = Vec.with_capacity<PxPixel>(total)
+    for fi in 0..f0n {
+        let f = plan.frame(fi)
+        for i in 0..f.count {
+            pixels.push(pixel_of(plan.data.view_of(), f, i))
+        }
     }
     pixels
 }
 
 fn preview_png(plan: Plan) -> Option<Vec<u8>> {
-    let f = plan.frame(0)
-    if f.count == 0 {
+    let f0n = plan_frame0_count(plan)
+    let total_px: u64 = 0
+    for fi in 0..f0n {
+        total_px += plan.frame(fi).count
+    }
+    if total_px == 0 {
         return .None
     }
     let minx: u32 = WIDTH
     let miny: u32 = HEIGHT
     let maxx: u32 = 0
     let maxy: u32 = 0
-    for i in 0..f.count {
-        let px = pixel_of(plan.data.view_of(), f, i)
-        let x = px.x.to_u32()
-        let y = px.y.to_u32()
-        if x < minx {
-            minx = x
-        }
-        if y < miny {
-            miny = y
-        }
-        if x > maxx {
-            maxx = x
-        }
-        if y > maxy {
-            maxy = y
+    for fi in 0..f0n {
+        let f = plan.frame(fi)
+        for i in 0..f.count {
+            let px = pixel_of(plan.data.view_of(), f, i)
+            let x = px.x.to_u32()
+            let y = px.y.to_u32()
+            if x < minx {
+                minx = x
+            }
+            if y < miny {
+                miny = y
+            }
+            if x > maxx {
+                maxx = x
+            }
+            if y > maxy {
+                maxy = y
+            }
         }
     }
     let bw = (maxx - minx + 1).to_f64()
@@ -1380,15 +1932,18 @@ fn preview_png(plan: Plan) -> Option<Vec<u8>> {
     }
     let bw64 = (maxx - minx + 1).to_u64()
     let bh64 = (maxy - miny + 1).to_u64()
-    for i in 0..f.count {
-        let px = pixel_of(plan.data.view_of(), f, i)
-        let dx = ((px.x.to_u64() - minx.to_u64()) * pw.to_u64() / bw64).to_u32()
-        let dy = ((px.y.to_u64() - miny.to_u64()) * ph.to_u64() / bh64).to_u32()
-        let o = (dy.to_u64() * pw.to_u64() + dx.to_u64()) * 4
-        rgba[o] = px.r
-        rgba[o + 1] = px.g
-        rgba[o + 2] = px.b
-        rgba[o + 3] = 255
+    for fi in 0..f0n {
+        let f = plan.frame(fi)
+        for i in 0..f.count {
+            let px = pixel_of(plan.data.view_of(), f, i)
+            let dx = ((px.x.to_u64() - minx.to_u64()) * pw.to_u64() / bw64).to_u32()
+            let dy = ((px.y.to_u64() - miny.to_u64()) * ph.to_u64() / bh64).to_u32()
+            let o = (dy.to_u64() * pw.to_u64() + dx.to_u64()) * 4
+            rgba[o] = px.r
+            rgba[o + 1] = px.g
+            rgba[o + 2] = px.b
+            rgba[o + 3] = 255
+        }
     }
     let img = image.Image { w: pw, h: ph, pixels: rgba }
     let result = try image.png_encode(img)
@@ -1568,6 +2123,9 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
                 cv.maint_name = ""
                 cv.maint_pixels.clear()
                 cv.maint_cursor = 0
+                cv.maint_age.clear()
+                cv.maint_rot = 0
+                cv.maint_tick_ns = 0
             } })
             return http.Response.text(200, "ok\n")
         }
@@ -1598,6 +2156,19 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
                 opts.mono = true
                 let clamped = if mono_v > 255 { 255 } else { mono_v }
                 opts.threshold = clamped.to_u8()
+            }
+            let maybe_dither = query_get(query, "dither")
+            if maybe_dither is .Some(dv) {
+                opts.dither = parse_dither_name(dv)
+            }
+            let maybe_bg = query_get(query, "bg")
+            if maybe_bg is .Some(bv) {
+                let maybe_c = parse_hex_color(bv)
+                if maybe_c is .Some(cc) {
+                    opts.bg_r = cc.0
+                    opts.bg_g = cc.1
+                    opts.bg_b = cc.2
+                }
             }
             let maybe_loop = query_get(query, "loop")
             if maybe_loop is .Some(lv) {
@@ -1633,6 +2204,9 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
                         cv.maint_name = ""
                         cv.maint_pixels.clear()
                         cv.maint_cursor = 0
+                        cv.maint_age.clear()
+                        cv.maint_rot = 0
+                        cv.maint_tick_ns = 0
                     } })
                     return http.Response.text(200, "ok\n")
                 }
@@ -1659,6 +2233,12 @@ layer LabApp(canvas: std.sync.Shared<std.sync.Mutex<CanvasState>>, player: std.s
                 cv.maint_name = name.clone()
                 cv.maint_pixels = pixels
                 cv.maint_cursor = 0
+                cv.maint_age = Vec.with_capacity<u32>(cv.maint_pixels.len())
+                for _i in 0..cv.maint_pixels.len() {
+                    cv.maint_age.push(0)
+                }
+                cv.maint_rot = 0
+                cv.maint_tick_ns = 0
             } })
             return http.Response.text(200, "ok\n")
         }
@@ -1691,8 +2271,9 @@ fn tick_lab(_now: u64, udp_raw: i32, canvas: std.sync.Shared<std.sync.Mutex<Canv
             ensure_canvas(mut cv)
             drain_udp_raw(udp_raw, mut cv)
             tick_player(mut p, mut cv, now_ns)
-            if !p.active && p.queue.len() == 0 {
+            if !p.active && p.queue.len() == 0 && now_ns >= cv.maint_tick_ns + SLOT_MS * 1_000_000 {
                 repair_maintenance(mut cv)
+                cv.maint_tick_ns = now_ns
             }
             if now_ns >= cv.last_flush_ns + 40_000_000 {
                 flush(mut cv)
@@ -1720,8 +2301,8 @@ fn parse_send_options(args: Vec<str>, start: u64, plan_loop: bool) -> SendOption
     let use_icmp = false
     let use_udp = false
     let udp_addr = std.sys.SocketAddr.localhost(9999)
-    let rate: u64 = 45000
-    let burst: u64 = 48000
+    let rate: u64 = SAFE_RATE
+    let burst: u64 = SLOT_BUDGET
     let passes: u64 = if plan_loop { 0 } else { 1 }
     let i: u64 = start
     while i < args.len() {
@@ -1922,7 +2503,7 @@ pub fn cmd_send(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.
     0
 }
 
-fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, PlanError } {
+fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, std.sys.Clock, http.Client } fails { std.os.Errno, std.sys.IoError, PlanError } {
     if args.len() < 3 {
         usage()
         return 1
@@ -1931,6 +2512,8 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
     let plan = parse(move data)?
     let interval_arg: u64 = 30
     let use_region = false
+    let live = false
+    let server = DEFAULT_SERVER
     let rx0: u32 = 0
     let ry0: u32 = 0
     let rx1: u32 = 0
@@ -1941,6 +2524,13 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
             i += 1
             if i < args.len() {
                 interval_arg = std.num.parse_u64(args[i]) ?? interval_arg
+            }
+        } else if args[i] == "--live" {
+            live = true
+        } else if args[i] == "--server" {
+            i += 1
+            if i < args.len() {
+                server = args[i].clone()
             }
         } else if args[i] == "--region" {
             i += 1
@@ -1967,8 +2557,8 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
         }
         i += 1
     }
-    let src = plan.frame(0)
-    if src.count == 0 {
+    let src = frame0_pixels(plan)
+    if src.len() == 0 {
         std.sys.Stdio.eprintln("pplab: plan frame 0 is empty")
         return 1
     }
@@ -1977,8 +2567,8 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
         let miny: u32 = HEIGHT
         let maxx: u32 = 0
         let maxy: u32 = 0
-        for k in 0..src.count {
-            let px = pixel_of(plan.data.view_of(), src, k)
+        for k in 0..src.len() {
+            let px = src[k]
             let x = px.x.to_u32()
             let y = px.y.to_u32()
             if x < minx {
@@ -1999,18 +2589,34 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
         rx1 = maxx + 1
         ry1 = maxy + 1
     }
-    let entries = std.bytes.Bytes.with_capacity(1024)
-    for k in 0..src.count {
-        let px = pixel_of(plan.data.view_of(), src, k)
+    let desired = Vec.with_capacity<PxPixel>(src.len())
+    for k in 0..src.len() {
+        let px = src[k]
         let x = px.x.to_u32()
         let y = px.y.to_u32()
         if x >= rx0 && x < rx1 && y >= ry0 && y < ry1 {
-            push_entry(mut entries, px.x, px.y, px.r, px.g, px.b)
+            desired.push(px)
         }
     }
-    if entries.len() == 0 {
+    if desired.len() == 0 {
         std.sys.Stdio.eprintln("pplab: no frame-0 pixels inside the region")
         return 1
+    }
+    let opts = parse_send_options(args, 2, true)
+    if opts.icmp == opts.udp {
+        std.sys.Stdio.eprintln("pplab: choose exactly one of --icmp6 or --udp host:port")
+        return 1
+    }
+    let fd = if opts.icmp { open_icmp()? } else { open_udp()? }
+    defer std.os.close_quiet(move fd)
+    if live {
+        let code = cmd_keep_live(move desired, opts, server, fd)
+        return code
+    }
+    let entries = std.bytes.Bytes.with_capacity(desired.len() * 8)
+    for k in 0..desired.len() {
+        let px = desired[k]
+        push_entry(mut entries, px.x, px.y, px.r, px.g, px.b)
     }
     let interval = if interval_arg == 0 { 1 } else { interval_arg }
     let ms64 = interval * 1000
@@ -2019,19 +2625,10 @@ fn cmd_keep(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.os.Libc
     w.add_frame(ms_clamped.to_u32(), entries)
     let bytes = w.finish(true)
     let keep_plan = parse(move bytes)?
-    let opts = parse_send_options(args, 2, true)
-    if opts.icmp == opts.udp {
-        std.sys.Stdio.eprintln("pplab: choose exactly one of --icmp6 or --udp host:port")
-        return 1
-    }
     std.sys.Stdio.eprintln("pplab: keeping ${keep_plan.frame(0).count} px in (${rx0},${ry0})..(${rx1},${ry1}) every ${interval}s (no HTTP)")
     if opts.icmp {
-        let fd = open_icmp()?
-        defer std.os.close_quiet(move fd)
         let _ = play_icmp(keep_plan, opts, fd)
     } else {
-        let fd = open_udp()?
-        defer std.os.close_quiet(move fd)
         let _ = play_udp(keep_plan, opts, fd)
     }
     0
@@ -2100,6 +2697,666 @@ pub fn http_get_bytes(url: str, max_bytes: u64, timeout_ms: u64) -> Vec<u8> need
     ok.body.clone()
 }
 
+// ------------------------------------------------------- live canvas mirror
+
+pub const STREAM_SNAPSHOT: u8 = 1
+pub const STREAM_PX: u8 = 2
+pub const STREAM_FADE: u8 = 3
+pub const STREAM_RESET: u8 = 4
+pub const STREAM_STATS: u8 = 5
+pub const STREAM_PING: u8 = 6
+pub const STREAM_DISPLAY: u8 = 7
+pub const STREAM_PREVIEW: u8 = 8
+pub const PX_FLAG_RAW: u8 = 0
+pub const PX_FLAG_DEFLATE: u8 = 1
+
+pub struct Mirror {
+    pub pixels: Vec<u8>,
+    pub ready: bool,
+    pub bg_r: u8,
+    pub bg_g: u8,
+    pub bg_b: u8,
+}
+
+pub fn Mirror.new(bg_r: u8, bg_g: u8, bg_b: u8) -> Mirror {
+    let count = WIDTH.to_u64() * HEIGHT.to_u64()
+    let pixels = Vec.with_capacity<u8>(count * 3)
+    for _i in 0..count {
+        pixels.push(bg_r)
+        pixels.push(bg_g)
+        pixels.push(bg_b)
+    }
+    Mirror { pixels: pixels, ready: false, bg_r: bg_r, bg_g: bg_g, bg_b: bg_b }
+}
+
+pub fn Mirror.reset(mut m: Mirror) {
+    let n = m.pixels.len()
+    for i in 0..n {
+        let k = i % 3
+        if k == 0 {
+            m.pixels[i] = m.bg_r
+        } else if k == 1 {
+            m.pixels[i] = m.bg_g
+        } else {
+            m.pixels[i] = m.bg_b
+        }
+    }
+    m.ready = false
+}
+
+pub fn Mirror.apply_snapshot(mut m: Mirror, img: image.Image) -> bool {
+    if img.w != WIDTH || img.h != HEIGHT {
+        return false
+    }
+    let count = WIDTH.to_u64() * HEIGHT.to_u64()
+    if img.pixels.len() < count * 4 {
+        return false
+    }
+    for i in 0..count {
+        let o = i * 4
+        let p = i * 3
+        m.pixels[p] = img.pixels[o]
+        m.pixels[p + 1] = img.pixels[o + 1]
+        m.pixels[p + 2] = img.pixels[o + 2]
+    }
+    m.ready = true
+    true
+}
+
+fn read_uvarint(data: [u8], start: u64) -> Option<(u64, u64)> {
+    let val: u64 = 0
+    let mul: u64 = 1
+    let pos = start
+    for _k in 0..6 {
+        if pos >= data.len() {
+            return Option.None
+        }
+        let b = data[pos].to_u64()
+        pos += 1
+        val += (b & 0x7f) * mul
+        if b < 0x80 {
+            return Option.Some((val, pos))
+        }
+        mul *= 128
+    }
+    Option.None
+}
+
+pub fn decode_compact_diff(data: [u8]) -> Option<Vec<PxPixel>> {
+    if data.len() == 0 {
+        return Option.None
+    }
+    let max = WIDTH.to_u64() * HEIGHT.to_u64()
+    let c = read_uvarint(data, 0)
+    if c is .None {
+        return Option.None
+    }
+    let pair = c ?? (0, 0)
+    let count = pair.0
+    let pos = pair.1
+    if count > max || count > data.len() {
+        return Option.None
+    }
+    let idxs = Vec.with_capacity<u64>(count)
+    let prev: u64 = 0
+    let p = pos
+    for i in 0..count {
+        let d = read_uvarint(data, p)
+        if d is .None {
+            return Option.None
+        }
+        let dp = d ?? (0, 0)
+        let delta = dp.0
+        p = dp.1
+        let idx = if i == 0 { delta } else { prev + 1 + delta }
+        if idx >= max {
+            return Option.None
+        }
+        idxs.push(idx)
+        prev = idx
+    }
+    if data.len() - p != count * 3 {
+        return Option.None
+    }
+    let out = Vec.with_capacity<PxPixel>(count)
+    for i in 0..count {
+        let idx = idxs[i]
+        out.push(PxPixel {
+            x: (idx % WIDTH.to_u64()).to_u16(),
+            y: (idx / WIDTH.to_u64()).to_u16(),
+            r: data[p + i],
+            g: data[p + count + i],
+            b: data[p + count * 2 + i],
+        })
+    }
+    Option.Some(out)
+}
+
+pub fn apply_pixels_rgb(mut pixels: Vec<u8>, px: [PxPixel]) {
+    let max = WIDTH.to_u64() * HEIGHT.to_u64()
+    for i in 0..px.len() {
+        let p = px[i]
+        let idx = p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()
+        if idx < max {
+            let o = idx * 3
+            pixels[o] = p.r
+            pixels[o + 1] = p.g
+            pixels[o + 2] = p.b
+        }
+    }
+}
+
+pub struct Ppx1Frame {
+    pub kind: u8,
+    pub seq: u64,
+    pub payload: Vec<u8>,
+}
+
+pub struct Ppx1Parser {
+    pub buf: std.bytes.Bytes,
+    pub header_done: bool,
+    pub epoch: str,
+}
+
+pub fn Ppx1Parser.new() -> Ppx1Parser {
+    Ppx1Parser { buf: std.bytes.Bytes.with_capacity(65536), header_done: false, epoch: "" }
+}
+
+fn be32_at(data: [u8], pos: u64) -> u32 {
+    (data[pos].to_u32() << 24)
+        | (data[pos + 1].to_u32() << 16)
+        | (data[pos + 2].to_u32() << 8)
+        | data[pos + 3].to_u32()
+}
+
+fn be64_at(data: [u8], pos: u64) -> u64 {
+    (be32_at(data, pos).to_u64() << 32) | be32_at(data, pos + 4).to_u64()
+}
+
+pub fn Ppx1Parser.push(mut p: Ppx1Parser, data: [u8]) -> Option<Vec<Ppx1Frame>> {
+    p.buf.push_bytes(data)
+    if !p.header_done {
+        if p.buf.len() < 5 {
+            return Option.Some(Vec.new<Ppx1Frame>())
+        }
+        let hdr = p.buf.view_of()
+        if hdr[0] != 80 || hdr[1] != 80 || hdr[2] != 88 || hdr[3] != 49 {
+            return Option.None
+        }
+        let ep_len = hdr[4].to_u64()
+        if ep_len > 256 {
+            return Option.None
+        }
+        if p.buf.len() < 5 + ep_len {
+            return Option.Some(Vec.new<Ppx1Frame>())
+        }
+        let ep_slice = p.buf.view_range(5, 5 + ep_len)
+        let maybe_ep: Option<str> = try { Option.Some(std.text.from_utf8_slice(ep_slice)?) } catch { std.Malformed { .. } => Option.None }
+        if maybe_ep is .None {
+            return Option.None
+        }
+        p.epoch = maybe_ep ?? ""
+        p.buf.consume(5 + ep_len)
+        p.header_done = true
+    }
+    let frames = Vec.with_capacity<Ppx1Frame>(4)
+    loop {
+        if p.buf.len() < 13 {
+            break
+        }
+        let kind = p.buf.view_of()[0]
+        let seq = be64_at(p.buf.view_of(), 1)
+        let flen = be32_at(p.buf.view_of(), 9).to_u64()
+        if flen > 32 * 1024 * 1024 {
+            return Option.None
+        }
+        if p.buf.len() < 13 + flen {
+            break
+        }
+        let payload = Vec.with_capacity<u8>(flen)
+        let ps = p.buf.view_range(13, 13 + flen)
+        payload.push_bytes(ps)
+        p.buf.consume(13 + flen)
+        frames.push(Ppx1Frame { kind: kind, seq: seq, payload: payload })
+    }
+    Option.Some(frames)
+}
+
+pub struct LiveKeep {
+    pub desired: Vec<PxPixel>,
+    pub age: Vec<u32>,
+    pub inflight: Vec<u64>,
+    pub index_of: Map<u64, u64>,
+    pub blue: Vec<u8>,
+    pub slot: u64,
+    pub sent_total: u64,
+    pub confirmed_total: u64,
+    pub last_confirm_ns: u64,
+    pub last_feed_change_ns: u64,
+    pub sent_unconfirmed: u64,
+    pub rest_until_ns: u64,
+    pub rest_ns: u64,
+    pub blocked_events: u64,
+    pub war_flag: bool,
+    pub war_warned: bool,
+    pub sent_window: Vec<u32>,
+    pub sent_window_start: Vec<u64>,
+}
+
+pub fn LiveKeep.new(move desired: Vec<PxPixel>, now_ns: u64) -> LiveKeep {
+    let n = desired.len()
+    let index_of = Map.new<u64, u64>()
+    for i in 0..n {
+        let p = desired[i]
+        let idx = p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()
+        index_of.insert(move idx, i)
+    }
+    let age = Vec.with_capacity<u32>(n)
+    let inflight = Vec.with_capacity<u64>(n)
+    let sw = Vec.with_capacity<u32>(n)
+    let sws = Vec.with_capacity<u64>(n)
+    for _i in 0..n {
+        age.push(0)
+        inflight.push(0)
+        sw.push(0)
+        sws.push(0)
+    }
+    LiveKeep {
+        desired: desired,
+        age: age,
+        inflight: inflight,
+        index_of: index_of,
+        blue: blue_noise_table(),
+        slot: 0,
+        sent_total: 0,
+        confirmed_total: 0,
+        last_confirm_ns: now_ns,
+        last_feed_change_ns: 0,
+        sent_unconfirmed: 0,
+        rest_until_ns: 0,
+        rest_ns: 0,
+        blocked_events: 0,
+        war_flag: false,
+        war_warned: false,
+        sent_window: sw,
+        sent_window_start: sws,
+    }
+}
+
+pub fn LiveKeep.on_feed(mut lk: LiveKeep, changed: [PxPixel], now_ns: u64) {
+    if changed.len() > 0 {
+        lk.last_feed_change_ns = now_ns
+    }
+    for k in 0..changed.len() {
+        let p = changed[k]
+        let idx = p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()
+        let maybe = lk.index_of.lookup(idx)
+        if maybe is .Some(i0) {
+            let i = i0
+            let d = lk.desired[i]
+            if d.r == p.r && d.g == p.g && d.b == p.b {
+                lk.last_confirm_ns = now_ns
+                lk.sent_unconfirmed = 0
+                lk.confirmed_total += 1
+                lk.inflight[i] = 0
+            }
+        }
+    }
+}
+
+pub fn LiveKeep.reconcile(mut lk: LiveKeep, mirror: [u8], now_ns: u64) {
+    let n = lk.desired.len()
+    for i in 0..n {
+        let p = lk.desired[i]
+        let o = (p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()) * 3
+        if mirror[o] == p.r && mirror[o + 1] == p.g && mirror[o + 2] == p.b {
+            lk.last_confirm_ns = now_ns
+            lk.sent_unconfirmed = 0
+            lk.inflight[i] = 0
+        }
+    }
+    lk.last_feed_change_ns = now_ns
+}
+
+pub fn LiveKeep.plan_slot(mut lk: LiveKeep, mirror: [u8], now_ns: u64, budget: u64) -> Vec<PxPixel> {
+    let out = Vec.with_capacity<PxPixel>(64)
+    if now_ns < lk.rest_until_ns {
+        return out
+    }
+    if lk.sent_unconfirmed >= BLOCK_MIN_SENT
+        && lk.last_feed_change_ns > lk.last_confirm_ns
+        && now_ns >= lk.last_confirm_ns + BLOCK_WINDOW_NS
+    {
+        let rest = lk.rest_ns
+        if rest == 0 {
+            rest = BLOCK_REST_NS
+        }
+        if rest > BLOCK_REST_MAX_NS {
+            rest = BLOCK_REST_MAX_NS
+        }
+        lk.rest_until_ns = now_ns + rest
+        let doubled = rest * 2
+        lk.rest_ns = if doubled > BLOCK_REST_MAX_NS { BLOCK_REST_MAX_NS } else { doubled }
+        lk.blocked_events += 1
+        lk.sent_unconfirmed = 0
+        return out
+    }
+    lk.slot += 1
+    let n = lk.desired.len()
+    let cand = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        let p = lk.desired[i]
+        let o = (p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()) * 3
+        let wrong = mirror[o] != p.r || mirror[o + 1] != p.g || mirror[o + 2] != p.b
+        if wrong {
+            let a0 = lk.age[i]
+            lk.age[i] = if a0 < 1024 { a0 + 1 } else { 1024 }
+            if lk.inflight[i] <= now_ns {
+                cand.push(i)
+            }
+        } else {
+            lk.age[i] = 0
+            lk.inflight[i] = 0
+        }
+    }
+    let dn = cand.len()
+    if dn == 0 {
+        return out
+    }
+    let cap0 = if budget < 1 { 1 } else { budget }
+    let cap = if cap0 < dn { cap0 } else { dn }
+    let p_slices = (dn + cap0 - 1) / cap0
+    let due = Vec.with_capacity<u64>(dn)
+    let normal = Vec.with_capacity<u64>(dn)
+    let rot = lk.slot % 256
+    for k in 0..dn {
+        let i = cand[k]
+        let p = lk.desired[i]
+        let o = (p.y.to_u64() * WIDTH.to_u64() + p.x.to_u64()) * 3
+        let e0 = color_error(p.r, p.g, p.b, mirror[o], mirror[o + 1], mirror[o + 2])
+        let e = if e0 == 0 { 1 } else { e0 }
+        let rank = blue_rank(lk.blue.view_of(), p.x.to_u32(), p.y.to_u32()).to_u64()
+        let tie = 255 - ((rank + rot) % 256)
+        let age = lk.age[i]
+        let af = if age > 64 { 64 } else { age }
+        let base = e * (4 + af.to_u64()) * 256 + tie
+        let key = (base << 22) | (i & 0x3f_ffff)
+        if age.to_u64() >= p_slices {
+            due.push(key)
+        } else {
+            normal.push(key)
+        }
+    }
+    due.sort()
+    normal.sort()
+    let selected = Vec.with_capacity<u64>(cap)
+    let di = due.len()
+    while selected.len() < cap && di > 0 {
+        di -= 1
+        selected.push(due[di] & 0x3f_ffff)
+    }
+    let ni = normal.len()
+    while selected.len() < cap && ni > 0 {
+        ni -= 1
+        selected.push(normal[ni] & 0x3f_ffff)
+    }
+    let emit = Vec.with_capacity<u64>(selected.len())
+    for k in 0..selected.len() {
+        let i = selected[k]
+        let p = lk.desired[i]
+        lk.inflight[i] = now_ns + INFLIGHT_NS
+        lk.age[i] = 0
+        lk.sent_total += 1
+        lk.sent_unconfirmed += 1
+        let t0 = lk.sent_window_start[i]
+        if t0 == 0 || now_ns >= t0 + 60_000_000_000 {
+            lk.sent_window_start[i] = now_ns
+            lk.sent_window[i] = 1
+        } else {
+            let w = lk.sent_window[i] + 1
+            lk.sent_window[i] = w
+            if w >= 5 {
+                lk.war_flag = true
+            }
+        }
+        let rank = blue_rank(lk.blue.view_of(), p.x.to_u32(), p.y.to_u32()).to_u64()
+        let tie = (rank + rot) % 256
+        emit.push((tie << 22) | i)
+    }
+    emit.sort()
+    for k in 0..emit.len() {
+        let i = emit[k] & 0x3f_ffff
+        out.push(lk.desired[i])
+    }
+    out
+}
+
+pub fn send_live_batch(opts: SendOptions, fd: std.os.Fd, sent: [PxPixel]) -> u64 needs { std.os.Libc } {
+    if sent.len() == 0 {
+        return 0
+    }
+    if opts.icmp {
+        let okc = 0
+        for i in 0..sent.len() {
+            let px = sent[i]
+            if send_icmp_pixel(fd, px.x, px.y, px.r, px.g, px.b) {
+                okc += 1
+            }
+        }
+        okc
+    } else {
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        let in_buf: u64 = 0
+        for i in 0..sent.len() {
+            let px = sent[i]
+            buf.push_u16_le(px.x)
+            buf.push_u16_le(px.y)
+            buf.push_byte(px.r)
+            buf.push_byte(px.g)
+            buf.push_byte(px.b)
+            in_buf += 1
+            if in_buf >= 512 {
+                let _ = std.os.send_to(fd, opts.udp_addr, buf.view_of()) ?? 0
+                buf.clear()
+                in_buf = 0
+            }
+        }
+        if in_buf > 0 {
+            let _ = std.os.send_to(fd, opts.udp_addr, buf.view_of()) ?? 0
+        }
+        sent.len()
+    }
+}
+
+pub fn parse_bg_hex(text: str) -> Option<(u8, u8, u8)> {
+    let needle = "\"background\""
+    let maybe_pos: Option<u64> = try { Option.Some(text.find(needle)?) } catch { std.NotFound { .. } => Option.None }
+    if maybe_pos is .None {
+        return Option.None
+    }
+    let p = maybe_pos ?? 0
+    let i = p + needle.len()
+    while i < text.len() && text.byte(i) != 34 {
+        i += 1
+    }
+    if i >= text.len() {
+        return Option.None
+    }
+    let start = i + 1
+    if text.len() < start + 6 {
+        return Option.None
+    }
+    for j in 0..6 {
+        let c = text.byte(start + j)
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+        if !ok {
+            return Option.None
+        }
+    }
+    Option.Some((hex_pair(text, start), hex_pair(text, start + 2), hex_pair(text, start + 4)))
+}
+
+fn fetch_remote_bg(server: str) -> (u8, u8, u8) needs { http.Client } {
+    let body: Option<Vec<u8>> = try { Option.Some(http_get_bytes("${server}/api/config", 65536, 30_000)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => Option.None }
+    if body is .None {
+        return (REAL_BG_R, REAL_BG_G, REAL_BG_B)
+    }
+    let vec = body ?? Vec.new<u8>()
+    let text_res: Option<str> = try { Option.Some(std.text.from_utf8(vec)?) } catch { std.Malformed { .. } => Option.None }
+    if text_res is .None {
+        return (REAL_BG_R, REAL_BG_G, REAL_BG_B)
+    }
+    let text = text_res ?? ""
+    let bg: Option<(u8, u8, u8)> = parse_bg_hex(text)
+    if bg is .Some(c) {
+        c
+    } else {
+        (REAL_BG_R, REAL_BG_G, REAL_BG_B)
+    }
+}
+
+fn cmd_keep_live(move desired: Vec<PxPixel>, opts: SendOptions, server: str, fd: std.os.Fd) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.os.Libc, http.Client } {
+    let (bg_r, bg_g, bg_b) = fetch_remote_bg(server)
+    let mirror = Mirror.new(bg_r, bg_g, bg_b)
+    let keep = LiveKeep.new(move desired, std.sys.Clock.now())
+    let slot_budget = slot_budget_for(opts.rate)
+    std.sys.Stdio.eprintln("pplab: live keep ${server}/api/stream (${slot_budget} px/slot, bg ${bg_r},${bg_g},${bg_b})")
+    let backoff_ms: u64 = 500
+    let seen_blocked: u64 = 0
+    let result: u8 = 0
+    let done = false
+    let cursor_epoch = ""
+    let cursor_seq: u64 = 0
+    let have_cursor = false
+    let next_slot_ns: u64 = 0
+    loop {
+        let url = if have_cursor {
+            "${server}/api/stream?display=1&since=${cursor_epoch}-${cursor_seq}"
+        } else {
+            "${server}/api/stream?display=1"
+        }
+        let req = http.ClientRequest.get(url)
+            .with_timeout(http.ClientTimeout.streaming())
+            .with_max_response_bytes(64 * 1024 * 1024)
+        let maybe_opened: Option<http.OpenedResponse> = try { Option.Some(http.Client.open(req)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => Option.None }
+        match maybe_opened {
+            .Some(opened) => {
+            let connected_at = std.sys.Clock.now()
+            let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+            if status == 200 {
+                let parser = Ppx1Parser.new()
+                let reconnect = false
+                while !reconnect {
+                    let maybe_chunk: Option<http.ClientBodyChunk> = try { Option.Some(http.Client.read_body(mut body, 65536)?) } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => Option.None }
+                    if maybe_chunk is .None {
+                        reconnect = true
+                    } else {
+                        let chunk = maybe_chunk ?? http.ClientBodyChunk {}
+                        if chunk.done && chunk.data.len() == 0 {
+                            reconnect = true
+                        } else {
+                            if chunk.data.len() > 0 {
+                                let maybe_frames = parser.push(chunk.data.view_of())
+                                if maybe_frames is .None {
+                                    have_cursor = false
+                                    reconnect = true
+                                } else {
+                                    let frames = maybe_frames ?? Vec.new<Ppx1Frame>()
+                                    for fi in 0..frames.len() {
+                                        let fr = frames[fi]
+                                        let now = std.sys.Clock.now()
+                                        if fr.kind == STREAM_SNAPSHOT {
+                                            let img: Option<image.Image> = try { Option.Some(image.decode(fr.payload.view_of(), image.Caps.default())?) } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Option.None }
+                                            if img is .Some(im) {
+                                                if mirror.apply_snapshot(im) {
+                                                    keep.reconcile(mirror.pixels.view_of(), now)
+                                                    cursor_epoch = parser.epoch.clone()
+                                                    cursor_seq = fr.seq
+                                                    have_cursor = true
+                                                } else {
+                                                    have_cursor = false
+                                                    reconnect = true
+                                                }
+                                            }
+                                        } else if fr.kind == STREAM_PX || fr.kind == STREAM_DISPLAY {
+                                            if fr.payload.len() > 0 {
+                                                let flag = fr.payload.view_of()[0]
+                                                let body_slice = fr.payload.view_of()[1..fr.payload.len()]
+                                                let body_vec = if flag == PX_FLAG_DEFLATE {
+                                                    let inflated: Option<Vec<u8>> = try { Option.Some(std.compress.deflate.inflate_raw(body_slice, 67_108_864)?) } catch { std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => Option.None }
+                                                    if inflated is .Some(v) { v } else { Vec.new<u8>() }
+                                                } else if flag == PX_FLAG_RAW {
+                                                    let v = Vec.with_capacity<u8>(body_slice.len())
+                                                    v.push_bytes(body_slice)
+                                                    v
+                                                } else {
+                                                    Vec.new<u8>()
+                                                }
+                                                let maybe_changed: Option<Vec<PxPixel>> = if body_vec.len() > 0 || flag == PX_FLAG_RAW {
+                                                    decode_compact_diff(body_vec.view_of())
+                                                } else {
+                                                    Option.None
+                                                }
+                                                if maybe_changed is .Some(ch) {
+                                                    apply_pixels_rgb(mut mirror.pixels, ch.view_of())
+                                                    keep.on_feed(ch.view_of(), now)
+                                                    cursor_epoch = parser.epoch.clone()
+                                                    cursor_seq = fr.seq
+                                                    have_cursor = true
+                                                } else {
+                                                    have_cursor = false
+                                                    reconnect = true
+                                                }
+                                            }
+                                        } else if fr.kind == STREAM_RESET {
+                                            mirror.reset()
+                                            have_cursor = false
+                                            reconnect = true
+                                        }
+                                    }
+                                }
+                            }
+                            if mirror.ready && !reconnect {
+                                let now = std.sys.Clock.now()
+                                if now >= next_slot_ns {
+                                    next_slot_ns = now + SLOT_MS * 1_000_000
+                                    let sent = keep.plan_slot(mirror.pixels.view_of(), now, slot_budget)
+                                    let _ok = send_live_batch(opts, fd, sent.view_of())
+                                    if keep.blocked_events > seen_blocked {
+                                        seen_blocked = keep.blocked_events
+                                        let secs = (keep.rest_until_ns - now) / 1_000_000_000
+                                        std.sys.Stdio.eprintln("pplab: /64 appears ignored; resting ${secs}s")
+                                    }
+                                    if keep.war_flag && !keep.war_warned {
+                                        keep.war_warned = true
+                                        std.sys.Stdio.eprintln("pplab: repair war detected (a pixel repainted 5+ times within a minute)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _closed = try { http.Client.close_body(move body)?; true } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => false }
+            let ended = std.sys.Clock.now()
+            if ended - connected_at >= 10_000_000_000 {
+                backoff_ms = 500
+            }
+            },
+            .None => (),
+        }
+        std.sys.Clock.sleep(std.time.millis(backoff_ms.to_i64()))
+        if backoff_ms < 8000 {
+            backoff_ms *= 2
+        }
+        result = 0
+        if done {
+            break
+        }
+    }
+    result
+}
+
 // --------------------------------------------------------------------- CLI
 
 @derive(std.Json)
@@ -2112,16 +3369,18 @@ pub fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("pplab — Pixelpings lab (single-file Blood)")
     std.sys.Stdio.eprintln("usage:")
     std.sys.Stdio.eprintln("  pplab plan <file> --x X --y Y [--width W] [--height H] [--fps N]")
-    std.sys.Stdio.eprintln("            [--mono [THRESH]] [--budget N] [--loop|--no-loop] [-o out.pxpl]")
+    std.sys.Stdio.eprintln("            [--mono [THRESH]] [--dither blue|bayer|fs|atkinson|off] [--bg rrggbb] [--budget N] [--loop|--no-loop] [-o out.pxpl]")
     std.sys.Stdio.eprintln("  pplab info <plan.pxpl>")
     std.sys.Stdio.eprintln("  pplab serve [--port 8000] [--udp-port 9999] [--all]")
     std.sys.Stdio.eprintln("  pplab send <plan.pxpl> (--icmp6 | --udp host:port) [--rate N] [--burst N] [--loop|--once] [--passes N]")
-    std.sys.Stdio.eprintln("  pplab keep <plan.pxpl> (--icmp6 | --udp host:port) [--interval SEC] [--region x,y,w,h] [--rate N] [--passes N]")
+    std.sys.Stdio.eprintln("  pplab keep <plan.pxpl> (--icmp6 | --udp host:port) [--interval SEC] [--region x,y,w,h] [--rate N] [--live] [--server URL]")
     std.sys.Stdio.eprintln("  pplab pixel <x> <y> <rrggbb> (--icmp6 | --udp host:port)")
     std.sys.Stdio.eprintln("  pplab snapshot [--server URL] [-o canvas.png]")
     std.sys.Stdio.eprintln("  pplab config [--server URL]")
-    std.sys.Stdio.eprintln("notes: --rate 0 = unlimited; send default 45000 px/s, burst 48000")
-    std.sys.Stdio.eprintln("       keep repairs frame 0 by ping only (zero HTTP); default interval 30s")
+    std.sys.Stdio.eprintln("notes: --rate 0 = unlimited; send default 43200 px/s (90%), 4320 px per 100ms slot")
+    std.sys.Stdio.eprintln("       plan frame 0 > 4320 px becomes progressive blue-noise subframes (100ms each)")
+    std.sys.Stdio.eprintln("       keep without --live repairs frame 0 by ping only (zero HTTP), default interval 30s")
+    std.sys.Stdio.eprintln("       keep --live follows /api/stream (PPX1), blue-noise interlaced EDF in 100ms slots")
 }
 
 pub fn main() -> u8 {
@@ -2293,6 +3552,24 @@ fn cmd_plan(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
                 let tt = if t > 255 { 255 } else { t }
                 opts.threshold = tt.to_u8()
                 i += 1
+            }
+        } else if flag == "--dither" {
+            i += 1
+            if i < args.len() {
+                opts.dither = parse_dither_name(args[i])
+            }
+        } else if flag == "--bg" {
+            i += 1
+            if i < args.len() {
+                let maybe_c = parse_hex_color(args[i])
+                if maybe_c is .None {
+                    std.sys.Stdio.eprintln("pplab: --bg needs rrggbb")
+                    return 1
+                }
+                let cc = maybe_c ?? (BG_R, BG_G, BG_B)
+                opts.bg_r = cc.0
+                opts.bg_g = cc.1
+                opts.bg_b = cc.2
             }
         } else if flag == "--loop" {
             opts.loop_mode = 1
